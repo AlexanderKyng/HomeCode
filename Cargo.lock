@@ -2164,6 +2164,7 @@ dependencies = [
  "homecode-llm",
  "homecode-storage",
  "homecode-tools",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",

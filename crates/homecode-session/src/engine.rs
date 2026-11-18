@@ -79,16 +79,31 @@ impl SessionEngine {
             .map_err(|e| format!("Failed to open SQLite DB: {e}"))?;
 
         let now = Utc::now().timestamp_millis();
-        let project = Project {
-            id: hash_project_id(&worktree),
-            worktree: worktree.display().to_string(),
-            vcs: is_git.then(|| "git".to_string()),
-            name: worktree
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string()),
-            time_created: now,
-            time_updated: now,
-            sandboxes: Vec::new(),
+        let worktree_str = worktree.display().to_string();
+        let existing_project = store
+            .find_project_by_worktree(&worktree_str)
+            .map_err(|e| format!("Failed to inspect project table: {e}"))?;
+        let project = match existing_project {
+            Some(mut existing) => {
+                existing.time_updated = now;
+                if existing.name.is_none() {
+                    existing.name = worktree
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string());
+                }
+                existing
+            }
+            None => Project {
+                id: hash_project_id(&worktree),
+                worktree: worktree_str,
+                vcs: is_git.then(|| "git".to_string()),
+                name: worktree
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string()),
+                time_created: now,
+                time_updated: now,
+                sandboxes: Vec::new(),
+            },
         };
         store
             .upsert_project(&project)
@@ -96,9 +111,10 @@ impl SessionEngine {
 
         let bus = Bus::default();
         let permissions = PermissionBroker::new(bus.clone(), skip_permissions);
-        if let Ok(saved_perms) = store.load_permissions(&project.id) {
-            permissions.load_approved(saved_perms);
-        }
+        let saved_perms = store
+            .load_permissions(&project.id)
+            .map_err(|e| format!("Failed to load project permissions: {e}"))?;
+        permissions.load_approved(saved_perms);
 
         let companions =
             Companions::detect(config.homemem.as_ref(), config.homegrep.as_ref(), &worktree);
@@ -346,9 +362,9 @@ impl SessionEngine {
         self.bus.publish(BusEvent::MessageUpdated {
             info: Box::new(user_msg.clone()),
         });
-        let _ = self
-            .store
-            .save_messages_batch(std::slice::from_ref(&user_msg));
+        self.store
+            .save_messages_batch(std::slice::from_ref(&user_msg))
+            .map_err(|e| format!("Failed to persist user message: {e}"))?;
 
         let instructions_block = load_workspace_instructions(&self.workspace_dir, &self.config);
         let mut last_assistant: Option<Message> = None;
@@ -836,10 +852,12 @@ impl SessionEngine {
 
             // Single batched SQLite write for the finalized step.
             session.time_updated = Utc::now().timestamp_millis();
-            let _ = self.store.upsert_session(session);
-            let _ = self
-                .store
-                .save_messages_batch(std::slice::from_ref(&assistant_msg));
+            self.store
+                .upsert_session(session)
+                .map_err(|e| format!("Failed to persist session: {e}"))?;
+            self.store
+                .save_messages_batch(std::slice::from_ref(&assistant_msg))
+                .map_err(|e| format!("Failed to persist assistant message: {e}"))?;
             self.bus.publish(BusEvent::MessageUpdated {
                 info: Box::new(assistant_msg.clone()),
             });
