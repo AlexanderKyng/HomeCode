@@ -1,0 +1,39 @@
+{
+  "name": "HomeCode",
+  "productName": "HomeCode",
+  "version": "0.1.0",
+  "identifier": "ai.homecode.desktop",
+  "description": "Fast, local-first AI coding agent with native Rust GUI, TUI, and CLI",
+  "publisher": "HomeCode Contributors",
+  "homepage": "https://github.com/AlexanderKyng/homecode",
+  "license": "MIT",
+  "outDir": "target/packages",
+  "binaries": [
+    {
+      "path": "homecode",
+      "main": true,
+      "args": ["gui"]
+    }
+  ],
+  "icons": [
+    "assets/homecode-512.png",
+    "assets/homecode.ico",
+    "assets/homecode.svg"
+  ],
+  "resources": [],
+  "formats": ["deb", "appimage", "dmg", "nsis", "wix"],
+  "deb": {
+    "depends": [],
+    "section": "devel",
+    "priority": "optional",
+    "files": {
+      "/usr/share/applications/homecode.desktop": "packaging/linux/homecode.desktop",
+      "/usr/share/icons/hicolor/512x512/apps/homecode.png": "assets/homecode-512.png",
+      "/usr/share/icons/hicolor/scalable/apps/homecode.svg": "assets/homecode.svg"
+    }
+  },
+  "nsis": {
+    "installerIcon": "assets/homecode.ico",
+    "installMode": "perMachine"
+  }
+}

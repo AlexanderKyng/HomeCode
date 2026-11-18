@@ -9,6 +9,7 @@ members = [
     "crates/homecode-session",
     "crates/homecode-server",
     "crates/homecode-tui",
+    "crates/homecode-gui",
     "crates/homecode-cli",
 ]
 

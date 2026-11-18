@@ -37,6 +37,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Launch the native Iced desktop GUI
+    #[cfg(feature = "gui")]
+    Gui {
+        /// Optional existing session ID to open
+        #[arg(short, long)]
+        session: Option<String>,
+        /// Initial agent name (e.g. build, plan)
+        #[arg(short, long)]
+        agent: Option<String>,
+    },
     /// Launch the lightweight interactive TUI
     Tui {
         /// Optional existing session ID to resume
@@ -104,8 +114,7 @@ enum AuthAction {
     Status,
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
     if cli.print_logs {
@@ -118,9 +127,29 @@ async fn main() -> anyhow::Result<()> {
 
     let workspace = cli
         .dir
+        .clone()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
+    #[cfg(feature = "gui")]
+    if let Some(Commands::Gui { session, agent }) = cli.command {
+        homecode_gui::run_gui(homecode_gui::LaunchOptions {
+            workspace_dir: workspace,
+            skip_permissions: cli.dangerously_skip_permissions,
+            initial_session: session,
+            initial_agent: agent,
+        })
+        .map_err(|e| anyhow::anyhow!("GUI failed: {e}"))?;
+        return Ok(());
+    }
+
+    let rt = tokio::runtime::Runtime::new()?;
+    rt.block_on(async_main(cli, workspace))
+}
+
+async fn async_main(cli: Cli, workspace: PathBuf) -> anyhow::Result<()> {
     match cli.command {
+        #[cfg(feature = "gui")]
+        Some(Commands::Gui { .. }) => unreachable!("handled synchronously before tokio runtime"),
         None => {
             let engine = SessionEngine::init(workspace, cli.dangerously_skip_permissions)
                 .await
@@ -218,7 +247,10 @@ async fn main() -> anyhow::Result<()> {
             println!(
                 "  - HomeGrep (hybrid + Tree-Sitter): {}",
                 if engine.companions.homegrep.is_available() {
-                    format!("ACTIVE ({})", engine.companions.homegrep.socket_path().display())
+                    format!(
+                        "ACTIVE ({})",
+                        engine.companions.homegrep.socket_path().display()
+                    )
                 } else {
                     "not detected (built-in exact grep active)".to_string()
                 }
@@ -226,7 +258,10 @@ async fn main() -> anyhow::Result<()> {
             println!(
                 "  - HomeMem (persistent memory): {}",
                 if engine.companions.homemem.is_available() {
-                    format!("ACTIVE ({})", engine.companions.homemem.socket_path().display())
+                    format!(
+                        "ACTIVE ({})",
+                        engine.companions.homemem.socket_path().display()
+                    )
                 } else {
                     "not detected".to_string()
                 }
@@ -271,10 +306,12 @@ async fn run_headless(
     let model_ref = model_str.and_then(parse_model_ref);
     let sid = match session_id {
         Some(existing) => existing,
-        None => engine
-            .create_session(None, agent_str.map(str::to_string), model_ref.clone(), None)
-            .map_err(anyhow::Error::msg)?
-            .id,
+        None => {
+            engine
+                .create_session(None, agent_str.map(str::to_string), model_ref.clone(), None)
+                .map_err(anyhow::Error::msg)?
+                .id
+        }
     };
 
     let mut bus_rx = engine.bus.subscribe();

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=HomeCode
+GenericName=AI Coding Agent
+Comment=Fast, local-first AI coding assistant in Rust
+Exec=homecode gui %F
+Icon=homecode
+Terminal=false
+Type=Application
+Categories=Development;IDE;
+StartupNotify=true
+StartupWMClass=homecode
+Keywords=AI;LLM;Coding;Rust;HomeCode;
