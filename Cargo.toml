@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/homecode-core",
     "crates/homecode-storage",
+    "crates/homecode-llm",
 ]
 
 [workspace.package]

@@ -1,0 +1,134 @@
+use std::time::Duration;
+
+use homecode_core::auth::AuthStore;
+use homecode_core::config::{Config, ProtocolKind, ToolFormat};
+use reqwest::Client;
+use tokio::sync::mpsc;
+
+use crate::llama_server::SlotManager;
+use crate::protocols;
+use crate::types::{EventReceiver, LlmError, LlmEvent, LlmRequest, ProviderEndpoint};
+
+#[derive(Clone)]
+pub struct LlmClient {
+    http: Client,
+    slots: SlotManager,
+}
+
+impl LlmClient {
+    pub fn new() -> Result<Self, LlmError> {
+        let http = Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .build()?;
+        Ok(Self {
+            http,
+            slots: SlotManager::new(),
+        })
+    }
+
+    pub fn slots(&self) -> &SlotManager {
+        &self.slots
+    }
+
+    pub fn resolve_endpoint(
+        cfg: &Config,
+        auth: &AuthStore,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Result<ProviderEndpoint, LlmError> {
+        let pcfg = cfg.provider.get(provider_id);
+        let mcfg = pcfg.and_then(|p| p.models.get(model_id));
+
+        let default_protocol = match provider_id {
+            "openai" => ProtocolKind::OpenaiResponses,
+            "anthropic" => ProtocolKind::AnthropicMessages,
+            "google" => ProtocolKind::GoogleGemini,
+            _ => ProtocolKind::LocalOpenaiChat,
+        };
+        let protocol = pcfg
+            .and_then(|p| p.protocol.clone())
+            .unwrap_or(default_protocol);
+
+        let default_base_url = match provider_id {
+            "openai" => "https://api.openai.com/v1",
+            "anthropic" => "https://api.anthropic.com/v1",
+            "google" => "https://generativelanguage.googleapis.com/v1beta",
+            "openrouter" => "https://openrouter.ai/api/v1",
+            _ => "http://127.0.0.1:8080/v1",
+        };
+        let base_url = pcfg
+            .and_then(|p| p.resolved_base_url())
+            .unwrap_or(default_base_url)
+            .to_string();
+
+        let api_key = pcfg
+            .and_then(|p| p.resolved_api_key())
+            .map(str::to_string)
+            .or_else(|| auth.api_key_for(provider_id));
+
+        let tool_format = mcfg
+            .and_then(|m| m.tool_format.clone())
+            .or_else(|| pcfg.and_then(|p| p.tool_format.clone()))
+            .or_else(|| cfg.tool_format.clone())
+            .unwrap_or(ToolFormat::Auto);
+
+        let mut headers = pcfg.map(|p| p.headers.clone()).unwrap_or_default();
+        if let Some(mh) = mcfg.map(|m| &m.headers) {
+            for (k, v) in mh {
+                headers.insert(k.clone(), v.clone());
+            }
+        }
+
+        let llama_server = pcfg.and_then(|p| p.llama_server.clone()).or_else(|| {
+            if matches!(protocol, ProtocolKind::LocalOpenaiChat)
+                && (provider_id.contains("llama") || base_url.contains("127.0.0.1") || base_url.contains("localhost"))
+            {
+                Some(Default::default())
+            } else {
+                None
+            }
+        });
+
+        Ok(ProviderEndpoint {
+            provider_id: provider_id.to_string(),
+            model_id: model_id.to_string(),
+            protocol,
+            base_url,
+            api_key,
+            tool_format,
+            headers,
+            llama_server,
+            use_websocket: false,
+        })
+    }
+
+    pub fn stream(&self, req: LlmRequest) -> EventReceiver {
+        let (tx, rx) = mpsc::channel(256);
+        let http = self.http.clone();
+        let slots = self.slots.clone();
+
+        tokio::spawn(async move {
+            let res = match req.endpoint.protocol {
+                ProtocolKind::LocalOpenaiChat => {
+                    protocols::openai_chat::stream(&http, &slots, &req, tx.clone()).await
+                }
+                ProtocolKind::OpenaiResponses => {
+                    protocols::openai_responses::stream(&http, &req, tx.clone()).await
+                }
+                ProtocolKind::AnthropicMessages => {
+                    protocols::anthropic::stream(&http, &req, tx.clone()).await
+                }
+                ProtocolKind::GoogleGemini => {
+                    protocols::gemini::stream(&http, &req, tx.clone()).await
+                }
+            };
+
+            if let Err(err) = res {
+                let _ = tx.send(LlmEvent::Error(err.to_string())).await;
+                let _ = tx.send(LlmEvent::Done).await;
+            }
+        });
+
+        rx
+    }
+}
