@@ -44,10 +44,12 @@ pub trait TaskRunner: Send + Sync {
     ) -> Result<String, String>;
 }
 
+type PendingQuestions = Arc<Mutex<HashMap<String, (String, oneshot::Sender<Value>)>>>;
+
 #[derive(Clone)]
 pub struct QuestionBroker {
     bus: Bus,
-    pending: Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>,
+    pending: PendingQuestions,
 }
 
 impl QuestionBroker {
@@ -62,7 +64,7 @@ impl QuestionBroker {
         let id = id::ascending(Prefix::Question);
         let (tx, rx) = oneshot::channel();
         if let Ok(mut map) = self.pending.lock() {
-            map.insert(id.clone(), tx);
+            map.insert(id.clone(), (session_id.to_string(), tx));
         }
         self.bus.publish(BusEvent::QuestionAsked {
             id: id.clone(),
@@ -86,12 +88,28 @@ impl QuestionBroker {
             .lock()
             .ok()
             .and_then(|mut map| map.remove(request_id));
-        if let Some(tx) = sender {
+        if let Some((_, tx)) = sender {
             let _ = tx.send(answers);
             true
         } else {
             false
         }
+    }
+
+    pub fn cancel_session(&self, session_id: &str) -> usize {
+        let Ok(mut map) = self.pending.lock() else {
+            return 0;
+        };
+        let ids: Vec<String> = map
+            .iter()
+            .filter(|(_, (sid, _))| sid == session_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let count = ids.len();
+        for id in ids {
+            map.remove(&id);
+        }
+        count
     }
 }
 

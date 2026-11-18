@@ -212,6 +212,8 @@ impl SessionEngine {
         if let Some(flag) = self.cancellations.get(session_id) {
             flag.store(true, Ordering::SeqCst);
         }
+        self.permissions.cancel_session(session_id);
+        self.questions.cancel_session(session_id);
     }
 
     pub fn reply_permission(
@@ -672,6 +674,13 @@ impl SessionEngine {
                 }
 
                 if cancel_flag.load(Ordering::SeqCst) {
+                    self.persist_interrupted_assistant(
+                        session,
+                        &mut history,
+                        assistant_msg,
+                        "cancelled",
+                        "Session cancelled",
+                    );
                     return Err("Session cancelled".into());
                 }
 
@@ -701,12 +710,13 @@ impl SessionEngine {
             }
 
             if let Some(err) = stream_error {
-                assistant_msg.error = Some(err.clone());
-                assistant_msg.time_completed = Some(Utc::now().timestamp_millis());
-                history.push(assistant_msg.clone());
-                self.session_cache
-                    .insert(session.id.clone(), history.clone());
-                let _ = self.store.save_messages_batch(&[assistant_msg]);
+                self.persist_interrupted_assistant(
+                    session,
+                    &mut history,
+                    assistant_msg,
+                    "error",
+                    &err,
+                );
                 return Err(err);
             }
 
@@ -720,6 +730,21 @@ impl SessionEngine {
 
             for (call_id, tool_name, arguments) in pending_tool_calls {
                 if cancel_flag.load(Ordering::SeqCst) {
+                    if !edited_files_in_step.is_empty() {
+                        apply_session_diffs(
+                            session,
+                            &mut assistant_msg,
+                            &self.bus,
+                            edited_files_in_step,
+                        );
+                    }
+                    self.persist_interrupted_assistant(
+                        session,
+                        &mut history,
+                        assistant_msg,
+                        "cancelled",
+                        "Session cancelled",
+                    );
                     return Err("Session cancelled".into());
                 }
                 let sig = format!("{tool_name}:{}", arguments);
@@ -817,6 +842,25 @@ impl SessionEngine {
                     });
                 }
 
+                if cancel_flag.load(Ordering::SeqCst) {
+                    if !edited_files_in_step.is_empty() {
+                        apply_session_diffs(
+                            session,
+                            &mut assistant_msg,
+                            &self.bus,
+                            edited_files_in_step,
+                        );
+                    }
+                    self.persist_interrupted_assistant(
+                        session,
+                        &mut history,
+                        assistant_msg,
+                        "cancelled",
+                        "Session cancelled",
+                    );
+                    return Err("Session cancelled".into());
+                }
+
                 if let Some(next_agent) = switch_agent {
                     session.agent = Some(next_agent);
                 }
@@ -874,6 +918,46 @@ impl SessionEngine {
         }
 
         last_assistant.ok_or_else(|| "No assistant response produced".to_string())
+    }
+
+    fn persist_interrupted_assistant(
+        &self,
+        session: &mut Session,
+        history: &mut Vec<Message>,
+        mut assistant_msg: Message,
+        finish_reason: &str,
+        error_msg: &str,
+    ) {
+        let now = Utc::now().timestamp_millis();
+        for part in &mut assistant_msg.parts {
+            if let Part::Tool { state, .. } = part
+                && matches!(
+                    state.status,
+                    ToolStateKind::Pending | ToolStateKind::Running
+                )
+            {
+                state.status = ToolStateKind::Error;
+                state.error = Some(error_msg.to_string());
+                state.time_end = Some(now);
+            }
+        }
+        assistant_msg.finish_reason = Some(finish_reason.to_string());
+        assistant_msg.error = Some(error_msg.to_string());
+        assistant_msg.time_completed = Some(now);
+        history.push(assistant_msg.clone());
+        self.session_cache
+            .insert(session.id.clone(), history.clone());
+        session.time_updated = now;
+        let _ = self.store.upsert_session(session);
+        let _ = self
+            .store
+            .save_messages_batch(std::slice::from_ref(&assistant_msg));
+        self.bus.publish(BusEvent::MessageUpdated {
+            info: Box::new(assistant_msg),
+        });
+        self.bus.publish(BusEvent::SessionUpdated {
+            info: Box::new(session.clone()),
+        });
     }
 
     fn resolve_active_tools(
@@ -1189,30 +1273,43 @@ fn record_file_diffs(
         } else {
             DiffStatus::Modified
         };
+        let patch = metadata
+            .get("diff")
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        let (diff_adds, diff_dels) = patch.as_deref().map(count_diff_lines).unwrap_or((0, 0));
         let additions = metadata
             .get("additions")
             .and_then(Value::as_u64)
             .unwrap_or_else(|| {
-                arguments
-                    .get("newString")
-                    .or_else(|| arguments.get("content"))
-                    .and_then(Value::as_str)
-                    .map(|s| s.lines().count() as u64)
-                    .unwrap_or(1)
+                if diff_adds > 0 || diff_dels > 0 {
+                    diff_adds
+                } else {
+                    arguments
+                        .get("newString")
+                        .or_else(|| arguments.get("content"))
+                        .and_then(Value::as_str)
+                        .map(|s| s.lines().count() as u64)
+                        .unwrap_or(1)
+                }
             });
         let deletions = metadata
             .get("deletions")
             .and_then(Value::as_u64)
             .unwrap_or_else(|| {
-                arguments
-                    .get("oldString")
-                    .and_then(Value::as_str)
-                    .map(|s| s.lines().count() as u64)
-                    .unwrap_or(0)
+                if diff_adds > 0 || diff_dels > 0 {
+                    diff_dels
+                } else {
+                    arguments
+                        .get("oldString")
+                        .and_then(Value::as_str)
+                        .map(|s| s.lines().count() as u64)
+                        .unwrap_or(0)
+                }
             });
         out.push(FileDiff {
             file: Some(path.to_string()),
-            patch: None,
+            patch,
             additions,
             deletions,
             status: Some(status),
@@ -1220,16 +1317,40 @@ fn record_file_diffs(
     } else if tool_name == "apply_patch"
         && let Some(files) = metadata.get("files").and_then(Value::as_array)
     {
+        let combined_patch = metadata
+            .get("diff")
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        let (diff_adds, diff_dels) = combined_patch
+            .as_deref()
+            .map(count_diff_lines)
+            .unwrap_or((1, 1));
         for f in files.iter().filter_map(Value::as_str) {
             out.push(FileDiff {
                 file: Some(f.to_string()),
-                patch: None,
-                additions: 1,
-                deletions: 1,
+                patch: combined_patch.clone(),
+                additions: diff_adds,
+                deletions: diff_dels,
                 status: Some(DiffStatus::Modified),
             });
         }
     }
+}
+
+fn count_diff_lines(diff: &str) -> (u64, u64) {
+    let mut adds = 0u64;
+    let mut dels = 0u64;
+    for line in diff.lines() {
+        if line.starts_with("+++") || line.starts_with("---") {
+            continue;
+        }
+        if line.starts_with('+') {
+            adds += 1;
+        } else if line.starts_with('-') {
+            dels += 1;
+        }
+    }
+    (adds, dels)
 }
 
 fn apply_session_diffs(
@@ -1268,6 +1389,15 @@ fn apply_session_diffs(
         if let Some(existing) = summary.diffs.iter_mut().find(|e| e.file == d.file) {
             existing.additions += d.additions;
             existing.deletions += d.deletions;
+            if let Some(new_patch) = d.patch {
+                match &mut existing.patch {
+                    Some(prev) => {
+                        prev.push('\n');
+                        prev.push_str(&new_patch);
+                    }
+                    None => existing.patch = Some(new_patch),
+                }
+            }
         } else {
             summary.diffs.push(d);
         }

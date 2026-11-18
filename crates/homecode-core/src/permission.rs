@@ -128,6 +128,7 @@ pub struct AskDecision {
 }
 
 struct PendingAsk {
+    session_id: String,
     tx: oneshot::Sender<AskDecision>,
     permission: String,
     always: Vec<String>,
@@ -221,6 +222,7 @@ impl PermissionBroker {
             pending.insert(
                 id.clone(),
                 PendingAsk {
+                    session_id: req.session_id.clone(),
                     tx,
                     permission: req.permission.clone(),
                     always: req.always.clone(),
@@ -284,6 +286,22 @@ impl PermissionBroker {
         } else {
             false
         }
+    }
+
+    pub fn cancel_session(&self, session_id: &str) -> usize {
+        let Ok(mut map) = self.pending.lock() else {
+            return 0;
+        };
+        let ids: Vec<String> = map
+            .iter()
+            .filter(|(_, p)| p.session_id == session_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let count = ids.len();
+        for id in ids {
+            map.remove(&id);
+        }
+        count
     }
 }
 

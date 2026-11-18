@@ -54,6 +54,7 @@ impl LlmClient {
             "anthropic" => "https://api.anthropic.com/v1",
             "google" => "https://generativelanguage.googleapis.com/v1beta",
             "openrouter" => "https://openrouter.ai/api/v1",
+            "ollama" => "http://127.0.0.1:11434/v1",
             _ => "http://127.0.0.1:8080/v1",
         };
         let base_url = pcfg
