@@ -5,6 +5,7 @@ members = [
     "crates/homecode-storage",
     "crates/homecode-llm",
     "crates/homecode-tools",
+    "crates/homecode-codemode",
 ]
 
 [workspace.package]
@@ -45,6 +46,7 @@ phf = { version = "0.11", features = ["macros"] }
 rand = "0.9"
 regex = "1.11"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "gzip", "brotli"] }
+rquickjs = "0.9"
 rusqlite = { version = "0.34", features = ["bundled", "chrono", "serde_json"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
