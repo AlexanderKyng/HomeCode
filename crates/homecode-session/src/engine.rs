@@ -29,8 +29,11 @@ use homecode_tools::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::Notify;
 
 const DEFAULT_MAX_STEPS: u32 = 40;
+
+type CancellationHandle = (Arc<AtomicBool>, Arc<Notify>);
 
 #[derive(Clone)]
 pub struct SessionEngine {
@@ -51,7 +54,7 @@ pub struct SessionEngine {
     pub companions: Companions,
     pub tools: Arc<ToolRegistry>,
     session_cache: Arc<DashMap<String, Vec<Message>>>,
-    cancellations: Arc<DashMap<String, Arc<AtomicBool>>>,
+    cancellations: Arc<DashMap<String, CancellationHandle>>,
 }
 
 impl SessionEngine {
@@ -209,8 +212,9 @@ impl SessionEngine {
     }
 
     pub fn cancel(&self, session_id: &str) {
-        if let Some(flag) = self.cancellations.get(session_id) {
-            flag.store(true, Ordering::SeqCst);
+        if let Some(entry) = self.cancellations.get(session_id) {
+            entry.0.store(true, Ordering::SeqCst);
+            entry.1.notify_waiters();
         }
         self.permissions.cancel_session(session_id);
         self.questions.cancel_session(session_id);
@@ -279,18 +283,32 @@ impl SessionEngine {
         }
 
         let cancel_flag = Arc::new(AtomicBool::new(false));
-        self.cancellations
-            .insert(session_id.to_string(), Arc::clone(&cancel_flag));
+        let cancel_notify = Arc::new(Notify::new());
+        self.cancellations.insert(
+            session_id.to_string(),
+            (Arc::clone(&cancel_flag), Arc::clone(&cancel_notify)),
+        );
         self.bus.publish(BusEvent::SessionStatus {
             session_id: session_id.to_string(),
             status: SessionStatus::Busy,
         });
 
         let run_result = self
-            .run_loop(&mut session, user_text, Arc::clone(&cancel_flag))
+            .run_loop(
+                &mut session,
+                user_text,
+                Arc::clone(&cancel_flag),
+                Arc::clone(&cancel_notify),
+            )
             .await;
 
         self.cancellations.remove(session_id);
+        if let Err(err) = &run_result {
+            self.bus.publish(BusEvent::SessionError {
+                session_id: session_id.to_string(),
+                error: err.clone(),
+            });
+        }
         self.bus.publish(BusEvent::SessionStatus {
             session_id: session_id.to_string(),
             status: SessionStatus::Idle,
@@ -299,16 +317,7 @@ impl SessionEngine {
             session_id: session_id.to_string(),
         });
 
-        match run_result {
-            Ok(msg) => Ok(msg),
-            Err(err) => {
-                self.bus.publish(BusEvent::SessionError {
-                    session_id: session_id.to_string(),
-                    error: err.clone(),
-                });
-                Err(err)
-            }
-        }
+        run_result
     }
 
     async fn run_loop(
@@ -316,6 +325,7 @@ impl SessionEngine {
         session: &mut Session,
         user_text: &str,
         cancel_flag: Arc<AtomicBool>,
+        cancel_notify: Arc<Notify>,
     ) -> Result<Message, String> {
         let mut history = self.get_or_load_messages(&session.id)?;
 
@@ -518,7 +528,18 @@ impl SessionEngine {
                 let mut rx = self.llm.stream(base_req.clone());
                 let mut produced_any = false;
 
-                while let Some(ev) = rx.recv().await {
+                loop {
+                    if cancel_flag.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let next_ev = tokio::select! {
+                        biased;
+                        _ = cancel_notify.notified() => break,
+                        ev = rx.recv() => ev,
+                    };
+                    let Some(ev) = next_ev else {
+                        break;
+                    };
                     if cancel_flag.load(Ordering::SeqCst) {
                         break;
                     }
@@ -699,7 +720,30 @@ impl SessionEngine {
                             next,
                         },
                     });
-                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                    tokio::select! {
+                        biased;
+                        _ = cancel_notify.notified() => {
+                            self.persist_interrupted_assistant(
+                                session,
+                                &mut history,
+                                assistant_msg,
+                                "cancelled",
+                                "Session cancelled",
+                            );
+                            return Err("Session cancelled".into());
+                        }
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(delay_ms)) => {}
+                    }
+                    if cancel_flag.load(Ordering::SeqCst) {
+                        self.persist_interrupted_assistant(
+                            session,
+                            &mut history,
+                            assistant_msg,
+                            "cancelled",
+                            "Session cancelled",
+                        );
+                        return Err("Session cancelled".into());
+                    }
                     self.bus.publish(BusEvent::SessionStatus {
                         session_id: session.id.clone(),
                         status: SessionStatus::Busy,
