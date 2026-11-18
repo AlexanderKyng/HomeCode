@@ -1,0 +1,28 @@
+[package]
+name = "homecode-session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+dashmap.workspace = true
+homecode-codemode = { path = "../homecode-codemode" }
+homecode-core = { path = "../homecode-core" }
+homecode-llm = { path = "../homecode-llm" }
+homecode-storage = { path = "../homecode-storage" }
+homecode-tools = { path = "../homecode-tools" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

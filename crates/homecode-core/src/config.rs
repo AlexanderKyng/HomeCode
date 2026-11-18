@@ -193,9 +193,9 @@ pub struct Config {
     #[serde(default)]
     pub mcp: BTreeMap<String, Value>,
     #[serde(default)]
-    pub lsp: BTreeMap<String, Value>,
+    pub lsp: Option<Value>,
     #[serde(default)]
-    pub formatter: BTreeMap<String, Value>,
+    pub formatter: Option<Value>,
     #[serde(default)]
     pub command: BTreeMap<String, Value>,
     #[serde(default)]

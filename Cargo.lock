@@ -760,6 +760,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "homecode-session"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "dashmap",
+ "homecode-codemode",
+ "homecode-core",
+ "homecode-llm",
+ "homecode-storage",
+ "homecode-tools",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "homecode-storage"
 version = "0.1.0"
 dependencies = [

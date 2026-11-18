@@ -6,6 +6,7 @@ members = [
     "crates/homecode-llm",
     "crates/homecode-tools",
     "crates/homecode-codemode",
+    "crates/homecode-session",
 ]
 
 [workspace.package]
