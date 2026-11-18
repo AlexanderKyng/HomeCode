@@ -1,0 +1,27 @@
+[package]
+name = "homecode-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "homecode"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+homecode-core = { path = "../homecode-core" }
+homecode-llm = { path = "../homecode-llm" }
+homecode-server = { path = "../homecode-server" }
+homecode-session = { path = "../homecode-session" }
+homecode-storage = { path = "../homecode-storage" }
+homecode-tools = { path = "../homecode-tools" }
+homecode-tui = { path = "../homecode-tui" }
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
