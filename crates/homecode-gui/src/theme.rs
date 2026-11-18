@@ -1,8 +1,11 @@
 use iced::widget::{button, container, text_input};
 use iced::{Border, Color, Shadow, Vector};
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ColorScheme {
+    #[default]
     Light,
     Dark,
 }

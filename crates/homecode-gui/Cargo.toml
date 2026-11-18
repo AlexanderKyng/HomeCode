@@ -16,6 +16,13 @@ homecode-session = { path = "../homecode-session" }
 homecode-storage = { path = "../homecode-storage" }
 homecode-tools = { path = "../homecode-tools" }
 iced = { version = "0.13", features = ["tokio", "image", "svg"] }
+reqwest.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+iced_runtime = "0.13"
+tempfile.workspace = true

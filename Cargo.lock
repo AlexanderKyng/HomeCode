@@ -2094,6 +2094,7 @@ dependencies = [
 name = "homecode-gui"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "chrono",
  "futures",
  "homecode-core",
@@ -2102,7 +2103,11 @@ dependencies = [
  "homecode-storage",
  "homecode-tools",
  "iced",
+ "iced_runtime",
+ "reqwest",
+ "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
 ]
