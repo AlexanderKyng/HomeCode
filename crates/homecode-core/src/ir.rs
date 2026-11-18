@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 pub struct ModelRef {
     #[serde(rename = "providerID")]
     pub provider_id: String,
-    #[serde(rename = "modelID")]
+    #[serde(rename = "modelID", alias = "id")]
     pub model_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,

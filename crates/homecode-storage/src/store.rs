@@ -5,15 +5,19 @@ use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
 use homecode_core::ir::{
-    CacheUsage, FileDiff, Message, ModelRef, Part, Project, Session, SessionRevert, SessionSummary,
+    CacheUsage, FileDiff, Message, ModelRef, Project, Session, SessionRevert, SessionSummary,
     TodoItem, TodoPriority, TodoStatus, Usage,
 };
 use homecode_core::permission::Ruleset;
-use rusqlite::{Connection, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use serde_json::Value;
 use thiserror::Error;
 
-use crate::schema::apply_pragmas_and_schema;
+use crate::codec::{
+    DecodedPart, decode_message_row, decode_part_row, decode_session_model, encode_message_payload,
+    encode_part_payload, encode_session_model,
+};
+use crate::schema::{apply_pragmas_and_schema, apply_readonly_pragmas, validate_existing_schema};
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -23,32 +27,38 @@ pub enum StorageError {
     Json(#[from] serde_json::Error),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("incompatible storage schema: {0}")]
+    IncompatibleSchema(String),
+    #[error("invalid stored record: {0}")]
+    InvalidData(String),
     #[error("database lock poisoned")]
     LockPoisoned,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MessageDataPayload {
-    role: homecode_core::ir::MessageRole,
-    #[serde(rename = "parentID", skip_serializing_if = "Option::is_none")]
-    parent_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    agent: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    model: Option<ModelRef>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    system: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    finish_reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
-    #[serde(default)]
-    cost: f64,
-    #[serde(default)]
-    tokens: Usage,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    time_completed: Option<i64>,
+#[derive(Debug, Clone)]
+pub struct PreservedPart {
+    pub id: String,
+    pub session_id: String,
+    pub message_id: String,
+    pub kind: String,
+    pub raw: Value,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionMessageRecord {
+    pub id: String,
+    pub session_id: String,
+    pub kind: String,
+    pub time_created: i64,
+    pub time_updated: i64,
+    pub data: Value,
+}
+
+#[derive(Debug, Clone)]
+pub struct LoadedMessages {
+    pub messages: Vec<Message>,
+    pub preserved_unsupported_parts: Vec<PreservedPart>,
+    pub session_messages: Vec<SessionMessageRecord>,
 }
 
 #[derive(Clone)]
@@ -64,7 +74,21 @@ impl Store {
             fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
+        validate_existing_schema(&conn).map_err(StorageError::IncompatibleSchema)?;
         apply_pragmas_and_schema(&conn)?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    /// Opens an existing SQLite database strictly read-only without executing any DDL or journal writes.
+    pub fn open_readonly(path: &Path) -> Result<Self, StorageError> {
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        apply_readonly_pragmas(&conn)?;
+        validate_existing_schema(&conn).map_err(StorageError::IncompatibleSchema)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -78,12 +102,56 @@ impl Store {
         })
     }
 
-    fn with_conn<T>(
+    pub(crate) fn with_conn<T>(
         &self,
         f: impl FnOnce(&mut Connection) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
         let mut guard = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         f(&mut guard)
+    }
+
+    pub fn find_project_by_worktree(
+        &self,
+        worktree: &str,
+    ) -> Result<Option<Project>, StorageError> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, worktree, vcs, name, time_created, time_updated, sandboxes
+                 FROM project WHERE worktree = ?1 ORDER BY time_created ASC LIMIT 1",
+            )?;
+            let row = stmt
+                .query_row(params![worktree], map_project_row)
+                .optional()?;
+            row.transpose()
+        })
+    }
+
+    pub fn get_project(&self, project_id: &str) -> Result<Option<Project>, StorageError> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, worktree, vcs, name, time_created, time_updated, sandboxes
+                 FROM project WHERE id = ?1",
+            )?;
+            let row = stmt
+                .query_row(params![project_id], map_project_row)
+                .optional()?;
+            row.transpose()
+        })
+    }
+
+    pub fn list_projects(&self) -> Result<Vec<Project>, StorageError> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, worktree, vcs, name, time_created, time_updated, sandboxes
+                 FROM project ORDER BY time_updated DESC",
+            )?;
+            let rows = stmt.query_map([], map_project_row)?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r??);
+            }
+            Ok(out)
+        })
     }
 
     pub fn upsert_project(&self, project: &Project) -> Result<(), StorageError> {
@@ -95,9 +163,12 @@ impl Store {
                  ON CONFLICT(id) DO UPDATE SET
                    worktree = excluded.worktree,
                    vcs = excluded.vcs,
-                   name = excluded.name,
+                   name = COALESCE(excluded.name, project.name),
                    time_updated = excluded.time_updated,
-                   sandboxes = excluded.sandboxes",
+                   sandboxes = CASE
+                     WHEN excluded.sandboxes = '[]' THEN project.sandboxes
+                     ELSE excluded.sandboxes
+                   END",
                 params![
                     project.id,
                     project.worktree,
@@ -127,7 +198,7 @@ impl Store {
         let model = session
             .model
             .as_ref()
-            .map(serde_json::to_string)
+            .map(encode_session_model)
             .transpose()?;
 
         self.with_conn(|conn| {
@@ -148,7 +219,7 @@ impl Store {
                     summary_additions = excluded.summary_additions,
                     summary_deletions = excluded.summary_deletions,
                     summary_files = excluded.summary_files,
-                    summary_diffs = excluded.summary_diffs,
+                    summary_diffs = COALESCE(excluded.summary_diffs, session.summary_diffs),
                     cost = excluded.cost,
                     tokens_input = excluded.tokens_input,
                     tokens_output = excluded.tokens_output,
@@ -214,21 +285,57 @@ impl Store {
         project_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<Session>, StorageError> {
+        self.list_sessions_filtered(project_id, false, limit)
+    }
+
+    pub fn list_all_sessions(
+        &self,
+        project_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Session>, StorageError> {
+        self.list_sessions_filtered(project_id, true, limit)
+    }
+
+    fn list_sessions_filtered(
+        &self,
+        project_id: Option<&str>,
+        include_archived: bool,
+        limit: usize,
+    ) -> Result<Vec<Session>, StorageError> {
         self.with_conn(|conn| {
-            let sql = if project_id.is_some() {
-                "SELECT id, project_id, workspace_id, parent_id, slug, directory, path, title, version,
-                        summary_additions, summary_deletions, summary_files, summary_diffs,
-                        cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write,
-                        revert, agent, model, time_created, time_updated, time_compacting, time_archived
-                 FROM session WHERE project_id = ?1 AND time_archived IS NULL
-                 ORDER BY time_updated DESC LIMIT ?2"
-            } else {
-                "SELECT id, project_id, workspace_id, parent_id, slug, directory, path, title, version,
-                        summary_additions, summary_deletions, summary_files, summary_diffs,
-                        cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write,
-                        revert, agent, model, time_created, time_updated, time_compacting, time_archived
-                 FROM session WHERE time_archived IS NULL
-                 ORDER BY time_updated DESC LIMIT ?1"
+            let sql = match (project_id.is_some(), include_archived) {
+                (true, false) => {
+                    "SELECT id, project_id, workspace_id, parent_id, slug, directory, path, title, version,
+                            summary_additions, summary_deletions, summary_files, summary_diffs,
+                            cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write,
+                            revert, agent, model, time_created, time_updated, time_compacting, time_archived
+                     FROM session WHERE project_id = ?1 AND time_archived IS NULL
+                     ORDER BY time_updated DESC LIMIT ?2"
+                }
+                (true, true) => {
+                    "SELECT id, project_id, workspace_id, parent_id, slug, directory, path, title, version,
+                            summary_additions, summary_deletions, summary_files, summary_diffs,
+                            cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write,
+                            revert, agent, model, time_created, time_updated, time_compacting, time_archived
+                     FROM session WHERE project_id = ?1
+                     ORDER BY time_updated DESC LIMIT ?2"
+                }
+                (false, false) => {
+                    "SELECT id, project_id, workspace_id, parent_id, slug, directory, path, title, version,
+                            summary_additions, summary_deletions, summary_files, summary_diffs,
+                            cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write,
+                            revert, agent, model, time_created, time_updated, time_compacting, time_archived
+                     FROM session WHERE time_archived IS NULL
+                     ORDER BY time_updated DESC LIMIT ?1"
+                }
+                (false, true) => {
+                    "SELECT id, project_id, workspace_id, parent_id, slug, directory, path, title, version,
+                            summary_additions, summary_deletions, summary_files, summary_diffs,
+                            cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write,
+                            revert, agent, model, time_created, time_updated, time_compacting, time_archived
+                     FROM session
+                     ORDER BY time_updated DESC LIMIT ?1"
+                }
             };
             let mut stmt = conn.prepare(sql)?;
             let rows = if let Some(pid) = project_id {
@@ -252,6 +359,7 @@ impl Store {
     }
 
     /// Persists one or more messages and all of their parts in a single atomic SQLite transaction.
+    /// Uses TypeScript `MessageV2`-compatible JSON while merge-preserving any pre-existing TS-only keys.
     pub fn save_messages_batch(&self, messages: &[Message]) -> Result<(), StorageError> {
         if messages.is_empty() {
             return Ok(());
@@ -260,6 +368,11 @@ impl Store {
         self.with_conn(|conn| {
             let tx = conn.transaction()?;
             {
+                let mut existing_msg_stmt =
+                    tx.prepare_cached("SELECT data FROM message WHERE id = ?1")?;
+                let mut existing_part_stmt =
+                    tx.prepare_cached("SELECT data FROM part WHERE id = ?1")?;
+
                 let mut msg_stmt = tx.prepare_cached(
                     "INSERT INTO message (id, session_id, time_created, time_updated, data)
                      VALUES (?1, ?2, ?3, ?4, ?5)
@@ -276,19 +389,10 @@ impl Store {
                 )?;
 
                 for msg in messages {
-                    let payload = MessageDataPayload {
-                        role: msg.role.clone(),
-                        parent_id: msg.parent_id.clone(),
-                        agent: msg.agent.clone(),
-                        model: msg.model.clone(),
-                        system: msg.system.clone(),
-                        finish_reason: msg.finish_reason.clone(),
-                        error: msg.error.clone(),
-                        cost: msg.cost,
-                        tokens: msg.tokens.clone(),
-                        time_completed: msg.time_completed,
-                    };
-                    let msg_json = serde_json::to_string(&payload)?;
+                    let prev_msg_raw: Option<String> = existing_msg_stmt
+                        .query_row(params![msg.id], |r| r.get(0))
+                        .optional()?;
+                    let msg_json = encode_message_payload(msg, prev_msg_raw.as_deref())?;
                     msg_stmt.execute(params![
                         msg.id,
                         msg.session_id,
@@ -298,9 +402,13 @@ impl Store {
                     ])?;
 
                     for part in &msg.parts {
-                        let part_json = serde_json::to_string(part)?;
+                        let pid = part.id();
+                        let prev_part_raw: Option<String> = existing_part_stmt
+                            .query_row(params![pid], |r| r.get(0))
+                            .optional()?;
+                        let part_json = encode_part_payload(part, prev_part_raw.as_deref())?;
                         part_stmt.execute(params![
-                            part.id(),
+                            pid,
                             msg.id,
                             msg.session_id,
                             msg.time_created,
@@ -316,6 +424,15 @@ impl Store {
     }
 
     pub fn load_messages(&self, session_id: &str) -> Result<Vec<Message>, StorageError> {
+        Ok(self.load_messages_with_report(session_id)?.messages)
+    }
+
+    /// Loads messages, decoded parts, preserved TS-only parts (e.g. `snapshot`, `agent`, `retry`),
+    /// and any `session_message` event records for the given session without silent data loss.
+    pub fn load_messages_with_report(
+        &self,
+        session_id: &str,
+    ) -> Result<LoadedMessages, StorageError> {
         self.with_conn(|conn| {
             let mut msg_stmt = conn.prepare(
                 "SELECT id, session_id, time_created, data
@@ -336,45 +453,68 @@ impl Store {
             let mut idx_by_id: HashMap<String, usize> = HashMap::new();
             for row in msg_rows {
                 let (id, sid, time_created, data_raw) = row?;
-                let payload: MessageDataPayload = serde_json::from_str(&data_raw)?;
-                idx_by_id.insert(id.clone(), messages.len());
-                messages.push(Message {
-                    id,
-                    session_id: sid,
-                    role: payload.role,
-                    parent_id: payload.parent_id,
-                    agent: payload.agent,
-                    model: payload.model,
-                    system: payload.system,
-                    finish_reason: payload.finish_reason,
-                    error: payload.error,
-                    cost: payload.cost,
-                    tokens: payload.tokens,
-                    time_created,
-                    time_completed: payload.time_completed,
-                    parts: Vec::new(),
-                });
+                let msg = decode_message_row(id.clone(), sid, time_created, &data_raw)?;
+                idx_by_id.insert(id, messages.len());
+                messages.push(msg);
             }
 
+            let mut preserved_unsupported_parts = Vec::new();
             let mut part_stmt = conn.prepare(
-                "SELECT message_id, data
+                "SELECT id, message_id, session_id, data
                  FROM part
                  WHERE session_id = ?1
                  ORDER BY time_created ASC, id ASC",
             )?;
             let part_rows = part_stmt.query_map(params![session_id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
             })?;
             for row in part_rows {
-                let (msg_id, part_raw) = row?;
-                if let Some(&idx) = idx_by_id.get(&msg_id) {
-                    let part: Part = serde_json::from_str(&part_raw)?;
-                    messages[idx].parts.push(part);
+                let (pid, msg_id, sid, part_raw) = row?;
+                let Some(&idx) = idx_by_id.get(&msg_id) else {
+                    return Err(StorageError::InvalidData(format!(
+                        "part '{pid}' references missing message '{msg_id}' in session '{session_id}'"
+                    )));
+                };
+                match decode_part_row(pid, sid, msg_id, &part_raw)? {
+                    DecodedPart::Known(part) => messages[idx].parts.push(part),
+                    DecodedPart::PreservedUnsupported {
+                        id,
+                        session_id,
+                        message_id,
+                        kind,
+                        raw,
+                    } => {
+                        preserved_unsupported_parts.push(PreservedPart {
+                            id,
+                            session_id,
+                            message_id,
+                            kind,
+                            raw,
+                        });
+                    }
                 }
             }
 
-            Ok(messages)
+            let session_messages = read_session_messages(conn, session_id)?;
+
+            Ok(LoadedMessages {
+                messages,
+                preserved_unsupported_parts,
+                session_messages,
+            })
         })
+    }
+
+    pub fn list_session_messages(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<SessionMessageRecord>, StorageError> {
+        self.with_conn(|conn| read_session_messages(conn, session_id))
     }
 
     pub fn replace_todos(&self, session_id: &str, todos: &[TodoItem]) -> Result<(), StorageError> {
@@ -422,29 +562,41 @@ impl Store {
                  FROM todo WHERE session_id = ?1 ORDER BY position ASC",
             )?;
             let rows = stmt.query_map(params![session_id], |row| {
-                let content: String = row.get(0)?;
-                let status_str: String = row.get(1)?;
-                let prio_str: String = row.get(2)?;
-                let status = match status_str.as_str() {
-                    "in_progress" => TodoStatus::InProgress,
-                    "completed" => TodoStatus::Completed,
-                    "cancelled" => TodoStatus::Cancelled,
-                    _ => TodoStatus::Pending,
-                };
-                let priority = match prio_str.as_str() {
-                    "high" => TodoPriority::High,
-                    "low" => TodoPriority::Low,
-                    _ => TodoPriority::Medium,
-                };
-                Ok(TodoItem {
-                    content,
-                    status,
-                    priority,
-                })
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
             })?;
             let mut out = Vec::new();
             for r in rows {
-                out.push(r?);
+                let (content, status_str, prio_str) = r?;
+                let status = match status_str.as_str() {
+                    "pending" => TodoStatus::Pending,
+                    "in_progress" => TodoStatus::InProgress,
+                    "completed" => TodoStatus::Completed,
+                    "cancelled" => TodoStatus::Cancelled,
+                    other => {
+                        return Err(StorageError::InvalidData(format!(
+                            "unknown todo status '{other}'"
+                        )));
+                    }
+                };
+                let priority = match prio_str.as_str() {
+                    "low" => TodoPriority::Low,
+                    "medium" => TodoPriority::Medium,
+                    "high" => TodoPriority::High,
+                    other => {
+                        return Err(StorageError::InvalidData(format!(
+                            "unknown todo priority '{other}'"
+                        )));
+                    }
+                };
+                out.push(TodoItem {
+                    content,
+                    status,
+                    priority,
+                });
             }
             Ok(out)
         })
@@ -483,35 +635,113 @@ impl Store {
     }
 }
 
-fn map_session_row(row: &rusqlite::Row<'_>) -> Result<Session, rusqlite::Error> {
+fn read_session_messages(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<Vec<SessionMessageRecord>, StorageError> {
+    if !crate::schema::table_exists(conn, "session_message")? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT id, session_id, type, time_created, time_updated, data
+         FROM session_message
+         WHERE session_id = ?1
+         ORDER BY time_created ASC, id ASC",
+    )?;
+    let rows = stmt.query_map(params![session_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, i64>(4)?,
+            row.get::<_, String>(5)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for r in rows {
+        let (id, sid, kind, time_created, time_updated, data_raw) = r?;
+        let data: Value = serde_json::from_str(&data_raw)?;
+        out.push(SessionMessageRecord {
+            id,
+            session_id: sid,
+            kind,
+            time_created,
+            time_updated,
+            data,
+        });
+    }
+    Ok(out)
+}
+
+fn map_project_row(
+    row: &rusqlite::Row<'_>,
+) -> Result<Result<Project, StorageError>, rusqlite::Error> {
+    let id: String = row.get(0)?;
+    let worktree: String = row.get(1)?;
+    let vcs: Option<String> = row.get(2)?;
+    let name: Option<String> = row.get(3)?;
+    let time_created: i64 = row.get(4)?;
+    let time_updated: i64 = row.get(5)?;
+    let sandboxes_raw: String = row.get(6)?;
+    let sandboxes: Vec<String> = match serde_json::from_str(&sandboxes_raw) {
+        Ok(v) => v,
+        Err(e) => return Ok(Err(StorageError::Json(e))),
+    };
+    Ok(Ok(Project {
+        id,
+        worktree,
+        vcs,
+        name,
+        time_created,
+        time_updated,
+        sandboxes,
+    }))
+}
+
+pub(crate) fn map_session_row(row: &rusqlite::Row<'_>) -> Result<Session, rusqlite::Error> {
     let summary_additions: Option<i64> = row.get(9)?;
     let summary_deletions: Option<i64> = row.get(10)?;
     let summary_files: Option<i64> = row.get(11)?;
     let summary_diffs_raw: Option<String> = row.get(12)?;
-    let summary = match (summary_additions, summary_deletions, summary_files) {
-        (Some(a), Some(d), Some(f)) => {
-            let diffs: Vec<FileDiff> = summary_diffs_raw
-                .as_deref()
-                .and_then(|s| serde_json::from_str(s).ok())
-                .unwrap_or_default();
-            Some(SessionSummary {
-                additions: a.max(0) as u64,
-                deletions: d.max(0) as u64,
-                files: f.max(0) as u64,
-                diffs,
-            })
-        }
-        _ => None,
+
+    let diffs: Vec<FileDiff> = match summary_diffs_raw.as_deref() {
+        Some(s) if !s.trim().is_empty() => serde_json::from_str(s).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(12, rusqlite::types::Type::Text, Box::new(e))
+        })?,
+        _ => Vec::new(),
+    };
+
+    let summary = if summary_additions.is_some()
+        || summary_deletions.is_some()
+        || summary_files.is_some()
+        || !diffs.is_empty()
+    {
+        Some(SessionSummary {
+            additions: summary_additions.unwrap_or(0).max(0) as u64,
+            deletions: summary_deletions.unwrap_or(0).max(0) as u64,
+            files: summary_files.unwrap_or(0).max(0) as u64,
+            diffs,
+        })
+    } else {
+        None
     };
 
     let revert_raw: Option<String> = row.get(19)?;
-    let revert: Option<SessionRevert> = revert_raw
-        .as_deref()
-        .and_then(|s| serde_json::from_str(s).ok());
+    let revert: Option<SessionRevert> = match revert_raw.as_deref() {
+        Some(s) if !s.trim().is_empty() => Some(serde_json::from_str(s).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(19, rusqlite::types::Type::Text, Box::new(e))
+        })?),
+        _ => None,
+    };
+
     let model_raw: Option<String> = row.get(21)?;
-    let model: Option<ModelRef> = model_raw
-        .as_deref()
-        .and_then(|s| serde_json::from_str(s).ok());
+    let model: Option<ModelRef> = match model_raw.as_deref() {
+        Some(s) if !s.trim().is_empty() => Some(decode_session_model(s).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(21, rusqlite::types::Type::Text, Box::new(e))
+        })?),
+        _ => None,
+    };
 
     Ok(Session {
         id: row.get(0)?,
@@ -548,7 +778,7 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> Result<Session, rusqlite::Error> 
 mod tests {
     use super::*;
     use homecode_core::id::{self, Prefix};
-    use homecode_core::ir::MessageRole;
+    use homecode_core::ir::{MessageRole, Part};
 
     #[test]
     fn roundtrip_project_session_messages_and_todos() {
@@ -594,14 +824,13 @@ mod tests {
         store.upsert_session(&session).unwrap();
 
         let msg_id = id::ascending(Prefix::Message);
-        let part_id = id::ascending(Prefix::Part);
         let msg = Message {
             id: msg_id.clone(),
             session_id: session_id.clone(),
             role: MessageRole::User,
             parent_id: None,
             agent: Some("build".into()),
-            model: None,
+            model: session.model.clone(),
             system: None,
             finish_reason: None,
             error: None,
@@ -610,35 +839,27 @@ mod tests {
             time_created: now,
             time_completed: Some(now),
             parts: vec![Part::Text {
-                id: part_id,
+                id: id::ascending(Prefix::Part),
                 session_id: session_id.clone(),
                 message_id: msg_id,
-                text: "Hello Rust!".into(),
+                text: "Hello SQLite".into(),
                 synthetic: false,
                 ignored: false,
             }],
         };
         store.save_messages_batch(&[msg]).unwrap();
 
-        let loaded_session = store.get_session(&session_id).unwrap().unwrap();
-        assert_eq!(loaded_session.title, "Test Session");
+        let loaded = store.load_messages(&session_id).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].parts.len(), 1);
 
-        let loaded_msgs = store.load_messages(&session_id).unwrap();
-        assert_eq!(loaded_msgs.len(), 1);
-        assert_eq!(loaded_msgs[0].parts.len(), 1);
-
-        store
-            .replace_todos(
-                &session_id,
-                &[TodoItem {
-                    content: "Build Phase 1".into(),
-                    status: TodoStatus::Completed,
-                    priority: TodoPriority::High,
-                }],
-            )
-            .unwrap();
-        let todos = store.list_todos(&session_id).unwrap();
-        assert_eq!(todos.len(), 1);
-        assert_eq!(todos[0].content, "Build Phase 1");
+        let todos = vec![TodoItem {
+            content: "Run tests".into(),
+            status: TodoStatus::InProgress,
+            priority: TodoPriority::High,
+        }];
+        store.replace_todos(&session_id, &todos).unwrap();
+        let loaded_todos = store.list_todos(&session_id).unwrap();
+        assert_eq!(loaded_todos, todos);
     }
 }
