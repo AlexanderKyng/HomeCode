@@ -1,4 +1,4 @@
-use iced::widget::{button, container, text_input};
+use iced::widget::{button, container, text_editor, text_input};
 use iced::{Border, Color, Shadow, Vector};
 use serde::{Deserialize, Serialize};
 
@@ -145,17 +145,20 @@ pub fn pill_button(
 
 pub fn primary_button(p: Palette) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
     move |_, status| {
+        let disabled = matches!(status, button::Status::Disabled);
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
             background: Some(
-                if hovered {
+                if disabled {
+                    p.track
+                } else if hovered {
                     Color::from_rgba(p.accent.r, p.accent.g, p.accent.b, 0.88)
                 } else {
                     p.accent
                 }
                 .into(),
             ),
-            text_color: p.accent_ink,
+            text_color: if disabled { p.muted } else { p.accent_ink },
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
@@ -223,6 +226,30 @@ pub fn composer_input(
         placeholder: p.muted,
         value: p.ink,
         selection: Color::from_rgba(p.blue.r, p.blue.g, p.blue.b, 0.25),
+    }
+}
+
+pub fn composer_editor(
+    p: Palette,
+) -> impl Fn(&iced::Theme, text_editor::Status) -> text_editor::Style {
+    move |_, status| {
+        let focused = matches!(status, text_editor::Status::Focused);
+        text_editor::Style {
+            background: p.card_bg.into(),
+            border: Border {
+                color: if focused {
+                    p.border
+                } else {
+                    Color::TRANSPARENT
+                },
+                width: if focused { 1.0 } else { 0.0 },
+                radius: 10.0.into(),
+            },
+            icon: p.muted,
+            placeholder: p.muted,
+            value: p.ink,
+            selection: Color::from_rgba(p.blue.r, p.blue.g, p.blue.b, 0.25),
+        }
     }
 }
 

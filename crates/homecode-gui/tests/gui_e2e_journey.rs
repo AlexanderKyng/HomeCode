@@ -15,6 +15,9 @@ use futures::{StreamExt, stream};
 use homecode_core::ir::{MessageRole, Part, SessionStatus, ToolStateKind};
 use homecode_core::paths::AppPaths;
 use homecode_gui::{AppMsg, ConversationTab, GuiState, LaunchOptions, Screen};
+use iced::widget::text_editor::{
+    Action as EditorAction, Edit as EditorEdit, Motion as EditorMotion,
+};
 use iced_runtime::Action;
 use iced_runtime::task::into_stream;
 use serde_json::{Value, json};
@@ -637,6 +640,417 @@ async fn gui_complete_agentic_journey_and_edge_cases() {
     assert!(resumed.max_bus_latency_us < 100_000);
 }
 
+#[tokio::test]
+async fn gui_composer_multiline_drafts_stale_runs_and_small_window_regression() {
+    let dir = tempdir().unwrap();
+    let ws = dir.path().join("repo-composer");
+    init_temp_git_repo(&ws);
+    let paths = test_paths(dir.path());
+
+    let requests_received = Arc::new(AtomicUsize::new(0));
+    let req_counter = Arc::clone(&requests_received);
+
+    let app = Router::new()
+        .route(
+            "/v1/models",
+            get(|| async {
+                Json(json!({
+                    "object": "list",
+                    "data": [{ "id": "local-test", "object": "model" }]
+                }))
+            }),
+        )
+        .route(
+            "/v1/responses",
+            post(move |Json(body): Json<Value>| {
+                let req_cnt = Arc::clone(&req_counter);
+                async move {
+                    req_cnt.fetch_add(1, Ordering::SeqCst);
+                    let serialized = serde_json::to_string(&body).unwrap();
+
+                    if serialized.contains("TRIGGER_SECOND_EDIT_NO_PROMPT")
+                        && !serialized.contains("SecondEditDone")
+                    {
+                        let s = stream::iter([
+                            Ok::<Event, std::convert::Infallible>(Event::default().data(
+                                json!({
+                                    "type": "response.output_item.added",
+                                    "item": { "type": "function_call", "call_id": "call_always_2", "name": "edit" }
+                                })
+                                .to_string(),
+                            )),
+                            Ok(Event::default().data(
+                                json!({
+                                    "type": "response.output_item.done",
+                                    "item": {
+                                        "type": "function_call",
+                                        "call_id": "call_always_2",
+                                        "name": "edit",
+                                        "arguments": "{\"filePath\":\"src/lib.rs\",\"oldString\":\"AlwaysApproved\",\"newString\":\"SecondEditDone\"}"
+                                    }
+                                })
+                                .to_string(),
+                            )),
+                            Ok(Event::default().data(
+                                json!({ "type": "response.completed", "response": { "status": "completed", "usage": { "input_tokens": 10, "output_tokens": 5 } } })
+                                    .to_string(),
+                            )),
+                        ]);
+                        return Sse::new(s).keep_alive(KeepAlive::default()).into_response();
+                    }
+
+                    if serialized.contains("TRIGGER_PERM_ALWAYS")
+                        && !serialized.contains("TRIGGER_SECOND_EDIT_NO_PROMPT")
+                        && !serialized.contains("Applied replacement")
+                    {
+                        let s = stream::iter([
+                            Ok::<Event, std::convert::Infallible>(Event::default().data(
+                                json!({
+                                    "type": "response.output_item.added",
+                                    "item": { "type": "function_call", "call_id": "call_always", "name": "edit" }
+                                })
+                                .to_string(),
+                            )),
+                            Ok(Event::default().data(
+                                json!({
+                                    "type": "response.output_item.done",
+                                    "item": {
+                                        "type": "function_call",
+                                        "call_id": "call_always",
+                                        "name": "edit",
+                                        "arguments": "{\"filePath\":\"src/lib.rs\",\"oldString\":\"Hello HomeCode\",\"newString\":\"AlwaysApproved\"}"
+                                    }
+                                })
+                                .to_string(),
+                            )),
+                            Ok(Event::default().data(
+                                json!({ "type": "response.completed", "response": { "status": "completed", "usage": { "input_tokens": 10, "output_tokens": 5 } } })
+                                    .to_string(),
+                            )),
+                        ]);
+                        return Sse::new(s).keep_alive(KeepAlive::default()).into_response();
+                    }
+
+                    if serialized.contains("TRIGGER_PERM_REJECT")
+                        && !serialized.contains("TRIGGER_PERM_ALWAYS")
+                        && !serialized.contains("TRIGGER_SECOND_EDIT_NO_PROMPT")
+                        && !serialized.contains("rejected permission")
+                    {
+                        let s = stream::iter([
+                            Ok::<Event, std::convert::Infallible>(Event::default().data(
+                                json!({
+                                    "type": "response.output_item.added",
+                                    "item": { "type": "function_call", "call_id": "call_rej", "name": "edit" }
+                                })
+                                .to_string(),
+                            )),
+                            Ok(Event::default().data(
+                                json!({
+                                    "type": "response.output_item.done",
+                                    "item": {
+                                        "type": "function_call",
+                                        "call_id": "call_rej",
+                                        "name": "edit",
+                                        "arguments": "{\"filePath\":\"src/lib.rs\",\"oldString\":\"Hello HomeCode\",\"newString\":\"RejectedValue\"}"
+                                    }
+                                })
+                                .to_string(),
+                            )),
+                            Ok(Event::default().data(
+                                json!({ "type": "response.completed", "response": { "status": "completed", "usage": { "input_tokens": 10, "output_tokens": 5 } } })
+                                    .to_string(),
+                            )),
+                        ]);
+                        return Sse::new(s).keep_alive(KeepAlive::default()).into_response();
+                    }
+
+                    if serialized.contains("TRIGGER_SLOW_STREAM")
+                        && !serialized.contains("TRIGGER_PERM_REJECT")
+                        && !serialized.contains("TRIGGER_PERM_ALWAYS")
+                        && !serialized.contains("TRIGGER_SECOND_EDIT_NO_PROMPT")
+                    {
+                        let s = stream::unfold(0usize, |step| async move {
+                            match step {
+                                0 => Some((
+                                    Ok::<Event, std::convert::Infallible>(
+                                        Event::default().data(
+                                            json!({ "type": "response.output_text.delta", "delta": "Partial stream chunk " })
+                                                .to_string(),
+                                        ),
+                                    ),
+                                    1,
+                                )),
+                                1 => {
+                                    tokio::time::sleep(Duration::from_secs(2)).await;
+                                    Some((
+                                        Ok(Event::default().data(
+                                            json!({
+                                                "type": "response.completed",
+                                                "response": { "status": "completed", "usage": { "input_tokens": 10, "output_tokens": 4 } }
+                                            })
+                                            .to_string(),
+                                        )),
+                                        2,
+                                    ))
+                                }
+                                _ => None,
+                            }
+                        });
+                        return Sse::new(s).keep_alive(KeepAlive::default()).into_response();
+                    }
+
+                    let s = stream::iter([
+                        Ok::<Event, std::convert::Infallible>(Event::default().data(
+                            json!({ "type": "response.output_text.delta", "delta": "Multiline ack OK" })
+                                .to_string(),
+                        )),
+                        Ok(Event::default().data(
+                            json!({ "type": "response.completed", "response": { "status": "completed", "usage": { "input_tokens": 12, "output_tokens": 6 } } })
+                                .to_string(),
+                        )),
+                    ]);
+                    Sse::new(s).keep_alive(KeepAlive::default()).into_response()
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    fs::write(
+        paths.config.join("homecode.jsonc"),
+        serde_json::to_string_pretty(&json!({
+            "permission": { "edit": "ask" },
+            "agent": { "build": { "codeMode": false } },
+            "provider": {
+                "openai": {
+                    "baseURL": format!("http://{addr}/v1"),
+                    "apiKey": "sk-test"
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut driver = GuiDriver::boot(
+        LaunchOptions {
+            workspace_dir: ws.clone(),
+            skip_permissions: false,
+            initial_session: None,
+            initial_agent: None,
+        },
+        paths.clone(),
+    );
+    // Before EngineReady: send button is disabled
+    assert!(!driver.gui.can_submit_prompt());
+
+    driver
+        .pump_until(Duration::from_secs(5), |d| {
+            d.gui.engine().is_some()
+                && d.gui
+                    .available_models()
+                    .iter()
+                    .any(|m| m == "openai/local-test")
+        })
+        .await;
+
+    // Empty and whitespace-only composer disables submission
+    assert!(!driver.gui.can_submit_prompt());
+    driver.dispatch(AppMsg::ComposerChanged("   \n  \n  ".into()));
+    assert!(!driver.gui.can_submit_prompt());
+    driver.dispatch(AppMsg::SubmitPrompt);
+    assert_eq!(requests_received.load(Ordering::SeqCst), 0);
+
+    // Real multiline editing: insert, Enter, paste multiline, cursor move, select, backspace
+    driver.dispatch(AppMsg::ComposerChanged(String::new()));
+    driver.dispatch(AppMsg::ComposerAction(EditorAction::Edit(
+        EditorEdit::Insert('A'),
+    )));
+    driver.dispatch(AppMsg::ComposerAction(EditorAction::Edit(
+        EditorEdit::Insert('B'),
+    )));
+    driver.dispatch(AppMsg::ComposerAction(EditorAction::Edit(
+        EditorEdit::Enter,
+    )));
+    driver.dispatch(AppMsg::ComposerAction(EditorAction::Edit(
+        EditorEdit::Paste(Arc::new("Line 2\nLine 3".to_string())),
+    )));
+    driver.dispatch(AppMsg::ComposerAction(EditorAction::Move(EditorMotion::Up)));
+    driver.dispatch(AppMsg::ComposerAction(EditorAction::Move(
+        EditorMotion::End,
+    )));
+    driver.dispatch(AppMsg::ComposerAction(EditorAction::Select(
+        EditorMotion::Left,
+    )));
+    driver.dispatch(AppMsg::ComposerAction(EditorAction::Edit(
+        EditorEdit::Backspace,
+    )));
+    assert_eq!(driver.gui.composer_line_count(), 3);
+    assert_eq!(driver.gui.composer_text(), "AB\nLine \nLine 3");
+    assert!(driver.gui.can_submit_prompt());
+
+    // Preserve draft across all non-submitting UI navigation & toggles!
+    driver.dispatch(AppMsg::SelectModel("openai/local-test".into()));
+    driver.dispatch(AppMsg::SelectAgent("build".into()));
+    driver.dispatch(AppMsg::SwitchScreen(Screen::Dashboard));
+    driver.dispatch(AppMsg::SwitchScreen(Screen::Library));
+    driver.dispatch(AppMsg::SwitchScreen(Screen::Settings));
+    driver.dispatch(AppMsg::ToggleLeftPanel);
+    driver.dispatch(AppMsg::ToggleRightPanel);
+    driver.dispatch(AppMsg::ToggleTheme);
+    driver.dispatch(AppMsg::SwitchScreen(Screen::NewSession));
+    assert_eq!(driver.gui.composer_text(), "AB\nLine \nLine 3");
+
+    // Verify invalid model ref keeps draft intact on failed SubmitPrompt!
+    driver.dispatch(AppMsg::SelectModel("broken-model-no-slash".into()));
+    driver.dispatch(AppMsg::SubmitPrompt);
+    assert!(!driver.gui.is_sending());
+    assert!(driver.gui.error_banner().is_some());
+    assert_eq!(driver.gui.composer_text(), "AB\nLine \nLine 3");
+    driver.dispatch(AppMsg::DismissError);
+    driver.dispatch(AppMsg::SelectModel("openai/local-test".into()));
+
+    // Long multiline text paste + responsiveness measurement
+    let long_draft: String = (1..=60)
+        .map(|i| format!("Line {i:02}: verify internal scroll & responsiveness"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    driver.dispatch(AppMsg::ComposerChanged(String::new()));
+    let t_paste = Instant::now();
+    driver.dispatch(AppMsg::ComposerAction(EditorAction::Edit(
+        EditorEdit::Paste(Arc::new(long_draft.clone())),
+    )));
+    for _ in 0..20 {
+        driver.dispatch(AppMsg::ComposerAction(EditorAction::Edit(
+            EditorEdit::Insert('!'),
+        )));
+    }
+    let edit_20_ms = t_paste.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(driver.gui.composer_line_count(), 60);
+    assert!(edit_20_ms < 100.0, "composer edit took {edit_20_ms:.2}ms");
+
+    // Submit multiline prompt: draft remains until engine confirms MessageUpdated(User),
+    // and double-submit while sending is blocked!
+    driver.dispatch(AppMsg::SubmitPrompt);
+    assert!(driver.gui.is_sending());
+    assert!(!driver.gui.can_submit_prompt());
+    driver.dispatch(AppMsg::SubmitPrompt); // double submit ignored!
+
+    driver
+        .pump_until(Duration::from_secs(5), |d| !d.gui.is_sending())
+        .await;
+    assert_eq!(requests_received.load(Ordering::SeqCst), 1);
+    assert!(!driver.gui.has_pending_submit());
+    assert!(driver.gui.composer_text().is_empty());
+    let first_user_text = match &driver.gui.messages()[0].parts[0] {
+        Part::Text { text, .. } => text.clone(),
+        other => panic!("expected text, got {other:?}"),
+    };
+    assert!(first_user_text.contains('\n') && first_user_text.contains("Line 60:"));
+
+    // Test slow stream + stale PromptDone + Stop without hanging!
+    let sid = driver.gui.active_session_id().unwrap().to_string();
+    driver.dispatch(AppMsg::ComposerChanged("TRIGGER_SLOW_STREAM".into()));
+    driver.dispatch(AppMsg::SubmitPrompt);
+    driver
+        .pump_until(Duration::from_secs(5), |d| {
+            d.gui.messages().iter().any(|m| {
+                m.parts
+                    .iter()
+                    .any(|p| matches!(p, Part::Text { text, .. } if text.contains("Partial stream chunk")))
+            })
+        })
+        .await;
+
+    // Dispatch stale PromptDone from an earlier run_id -> MUST be ignored!
+    driver.dispatch(AppMsg::PromptDone {
+        session_id: sid.clone(),
+        run_id: 999_999,
+        result: Box::new(Err("stale run error".into())),
+    });
+    assert!(driver.gui.is_sending());
+    assert!(driver.gui.error_banner().is_none());
+
+    // Now click Stop during streaming!
+    driver.dispatch(AppMsg::CancelRun);
+    assert!(driver.gui.is_cancelling());
+    driver
+        .pump_until(Duration::from_secs(5), |d| !d.gui.is_sending())
+        .await;
+
+    // Permission Reject (Deny) preserves file on disk
+    driver.dispatch(AppMsg::ComposerChanged("TRIGGER_PERM_REJECT".into()));
+    driver.dispatch(AppMsg::SubmitPrompt);
+    driver
+        .pump_until(Duration::from_secs(5), |d| {
+            !d.gui.pending_permissions().is_empty()
+        })
+        .await;
+    let pid_rej = driver.gui.pending_permissions()[0].id.clone();
+    driver.dispatch(AppMsg::ReplyPermission {
+        request_id: pid_rej,
+        reply: "reject",
+    });
+    driver
+        .pump_until(Duration::from_secs(5), |d| !d.gui.is_sending())
+        .await;
+    assert!(
+        !fs::read_to_string(ws.join("src/lib.rs"))
+            .unwrap()
+            .contains("RejectedValue")
+    );
+
+    // Permission Always -> persists rule so 2nd edit does NOT prompt!
+    driver.dispatch(AppMsg::ComposerChanged("TRIGGER_PERM_ALWAYS".into()));
+    driver.dispatch(AppMsg::SubmitPrompt);
+    driver
+        .pump_until(Duration::from_secs(5), |d| {
+            !d.gui.pending_permissions().is_empty()
+        })
+        .await;
+    let pid_always = driver.gui.pending_permissions()[0].id.clone();
+    driver.dispatch(AppMsg::ReplyPermission {
+        request_id: pid_always,
+        reply: "always",
+    });
+    driver
+        .pump_until(Duration::from_secs(5), |d| !d.gui.is_sending())
+        .await;
+    assert!(
+        fs::read_to_string(ws.join("src/lib.rs"))
+            .unwrap()
+            .contains("AlwaysApproved")
+    );
+
+    driver.dispatch(AppMsg::ComposerChanged(
+        "TRIGGER_SECOND_EDIT_NO_PROMPT".into(),
+    ));
+    driver.dispatch(AppMsg::SubmitPrompt);
+    driver
+        .pump_until(Duration::from_secs(5), |d| !d.gui.is_sending())
+        .await;
+    assert!(driver.gui.pending_permissions().is_empty());
+    assert!(
+        fs::read_to_string(ws.join("src/lib.rs"))
+            .unwrap()
+            .contains("SecondEditDone")
+    );
+
+    // Render compact layouts (sidebars closed/open, Edits tab) without panic
+    driver.dispatch(AppMsg::SwitchConversationTab(ConversationTab::Edits));
+    let _ = driver.gui.view();
+    driver.dispatch(AppMsg::ToggleLeftPanel);
+    let _ = driver.gui.view();
+    driver.dispatch(AppMsg::ToggleRightPanel);
+    let _ = driver.gui.view();
+
+    println!("COMPOSER_MULTILINE_BENCH: paste_plus_20_inserts_ms={edit_20_ms:.3}");
+}
+
 fn read_proc_status_kb(key: &str) -> Option<u64> {
     let status = fs::read_to_string("/proc/self/status").ok()?;
     for line in status.lines() {
@@ -737,7 +1151,8 @@ async fn gui_live_ollama_e2e_journey() {
 
     // Turn 2: Modify note.txt (triggers PermissionAsked on `edit` -> Allow Once)
     driver.dispatch(AppMsg::ComposerChanged(
-        "Now call the `edit` tool with filePath=\"note.txt\", oldString=\"status: pending\", newString=\"status: verified\".".into(),
+        "Now call the `write` tool with filePath=\"note.txt\" and content=\"status: verified\\n\"."
+            .into(),
     ));
     driver.dispatch(AppMsg::SubmitPrompt);
     let deadline2 = tokio::time::Instant::now() + Duration::from_secs(90);

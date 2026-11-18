@@ -15,9 +15,11 @@ use homecode_core::paths::AppPaths;
 use homecode_core::permission::Reply;
 use homecode_session::SessionEngine;
 use iced::font::Family;
+use iced::keyboard;
+use iced::widget::text::Wrapping;
 use iced::widget::{
     button, column, container, horizontal_space, image, pick_list, progress_bar, row, scrollable,
-    text, text_input, vertical_space,
+    text, text_editor, text_input, vertical_space,
 };
 use iced::{Alignment, Element, Font, Length, Padding, Size, Subscription, Task, Theme, window};
 use serde_json::Value;
@@ -93,6 +95,7 @@ pub enum AppMsg {
     ToggleTheme,
     ToggleSearch,
     SearchChanged(String),
+    ComposerAction(text_editor::Action),
     ComposerChanged(String),
     SubmitPrompt,
     UseStarterPrompt(String),
@@ -148,7 +151,8 @@ pub struct GuiState {
     session_status: SessionStatus,
     branch: Option<String>,
 
-    composer_text: String,
+    composer_content: text_editor::Content,
+    pending_submit: Option<(String, u64)>,
     next_run_id: u64,
     active_runs: HashMap<String, u64>,
     cancelling_runs: HashSet<String>,
@@ -237,7 +241,8 @@ impl GuiState {
             todos: Vec::new(),
             session_status: SessionStatus::Idle,
             branch: detect_git_branch(&dir),
-            composer_text: String::new(),
+            composer_content: text_editor::Content::new(),
+            pending_submit: None,
             next_run_id: 1,
             active_runs: HashMap::new(),
             cancelling_runs: HashSet::new(),
@@ -342,6 +347,29 @@ impl GuiState {
         self.active_session_id
             .as_deref()
             .is_some_and(|id| self.active_runs.contains_key(id))
+    }
+
+    pub fn composer_text(&self) -> String {
+        self.composer_content
+            .lines()
+            .map(|l| l.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn composer_line_count(&self) -> usize {
+        self.composer_content.line_count()
+    }
+
+    pub fn has_pending_submit(&self) -> bool {
+        self.pending_submit.is_some()
+    }
+
+    pub fn can_submit_prompt(&self) -> bool {
+        self.engine.is_some()
+            && !self.is_sending()
+            && self.pending_submit.is_none()
+            && !self.composer_content.text().trim().is_empty()
     }
 
     pub fn is_cancelling(&self) -> bool {
@@ -493,17 +521,24 @@ impl GuiState {
                 self.search_query = q;
                 Task::none()
             }
+            AppMsg::ComposerAction(action) => {
+                self.composer_content.perform(action);
+                Task::none()
+            }
             AppMsg::ComposerChanged(val) => {
-                self.composer_text = val;
+                self.composer_content = text_editor::Content::with_text(&val);
                 Task::none()
             }
             AppMsg::UseStarterPrompt(prompt) => {
-                self.composer_text = prompt;
+                if self.is_sending() || self.pending_submit.is_some() {
+                    return Task::none();
+                }
+                self.composer_content = text_editor::Content::with_text(&prompt);
                 self.update(AppMsg::SubmitPrompt)
             }
             AppMsg::SubmitPrompt => {
-                let text = self.composer_text.trim().to_string();
-                if text.is_empty() || self.is_sending() {
+                let text = self.composer_content.text().trim().to_string();
+                if text.is_empty() || self.is_sending() || self.pending_submit.is_some() {
                     return Task::none();
                 }
                 let Some(engine) = self.engine.clone() else {
@@ -552,7 +587,9 @@ impl GuiState {
 
                 let run_id = self.next_run_id;
                 self.next_run_id += 1;
-                self.composer_text.clear();
+                // Keep the draft in `composer_content` until the engine confirms handoff
+                // via `BusEvent::MessageUpdated` (User) or `PromptDone(Ok)`.
+                self.pending_submit = Some((sid.clone(), run_id));
                 self.active_runs.insert(sid.clone(), run_id);
                 self.cancelling_runs.remove(&sid);
                 self.session_status = SessionStatus::Busy;
@@ -593,6 +630,13 @@ impl GuiState {
                     .retain(|p| p.session_id != session_id);
                 self.pending_questions
                     .retain(|q| q.session_id != session_id);
+
+                if self.pending_submit.as_ref() == Some(&(session_id.clone(), run_id)) {
+                    self.pending_submit = None;
+                    if result.is_ok() {
+                        self.composer_content = text_editor::Content::new();
+                    }
+                }
 
                 if self.active_session_id.as_deref() == Some(session_id.as_str()) {
                     self.session_status = SessionStatus::Idle;
@@ -676,6 +720,11 @@ impl GuiState {
                     if let Err(err) = engine.store.upsert_session(&session) {
                         self.error_banner = Some(err.to_string());
                     } else {
+                        if let Some(existing) =
+                            self.sessions.iter_mut().find(|s| s.id == session.id)
+                        {
+                            *existing = session.clone();
+                        }
                         engine.bus.publish(BusEvent::SessionUpdated {
                             info: Box::new(session),
                         });
@@ -698,6 +747,11 @@ impl GuiState {
                     if let Err(err) = engine.store.upsert_session(&session) {
                         self.error_banner = Some(err.to_string());
                     } else {
+                        if let Some(existing) =
+                            self.sessions.iter_mut().find(|s| s.id == session.id)
+                        {
+                            *existing = session.clone();
+                        }
                         engine.bus.publish(BusEvent::SessionUpdated {
                             info: Box::new(session),
                         });
@@ -773,8 +827,15 @@ impl GuiState {
                 Task::none()
             }
             AppMsg::QuestionInputChanged(val) => {
-                if let Some(q) = self.pending_questions.first_mut() {
-                    q.custom_answer = val;
+                if !self.pending_questions.is_empty() {
+                    let idx = self
+                        .pending_questions
+                        .iter()
+                        .position(|q| {
+                            self.active_session_id.as_deref() == Some(q.session_id.as_str())
+                        })
+                        .unwrap_or(0);
+                    self.pending_questions[idx].custom_answer = val;
                 }
                 Task::none()
             }
@@ -830,23 +891,33 @@ impl GuiState {
                     self.session_status = SessionStatus::Idle;
                 }
             }
-            BusEvent::MessageUpdated { info }
-                if self.active_session_id.as_deref() == Some(info.session_id.as_str()) =>
-            {
-                if let Some(existing) = self.messages.iter_mut().find(|m| m.id == info.id) {
-                    let preserved_parts = if info.parts.is_empty() && !existing.parts.is_empty() {
-                        Some(std::mem::take(&mut existing.parts))
-                    } else {
-                        None
-                    };
-                    *existing = *info;
-                    if let Some(parts) = preserved_parts {
-                        existing.parts = parts;
-                    }
-                } else {
-                    self.messages.push(*info);
+            BusEvent::MessageUpdated { info } => {
+                if info.role == MessageRole::User
+                    && self
+                        .pending_submit
+                        .as_ref()
+                        .is_some_and(|(psid, _)| psid == &info.session_id)
+                {
+                    self.pending_submit = None;
+                    self.composer_content = text_editor::Content::new();
                 }
-                snap = true;
+                if self.active_session_id.as_deref() == Some(info.session_id.as_str()) {
+                    if let Some(existing) = self.messages.iter_mut().find(|m| m.id == info.id) {
+                        let preserved_parts = if info.parts.is_empty() && !existing.parts.is_empty()
+                        {
+                            Some(std::mem::take(&mut existing.parts))
+                        } else {
+                            None
+                        };
+                        *existing = *info;
+                        if let Some(parts) = preserved_parts {
+                            existing.parts = parts;
+                        }
+                    } else {
+                        self.messages.push(*info);
+                    }
+                    snap = true;
+                }
             }
             BusEvent::PartUpdated { part } => {
                 let (sid, mid) = part_ids(&part);
@@ -1414,7 +1485,8 @@ impl GuiState {
             starter_chip("Review git status & recent commits", p),
             starter_chip("Run checks & fix warnings", p),
         ]
-        .spacing(8);
+        .spacing(8)
+        .wrap();
 
         let mut content = column![header, composer, starters]
             .spacing(22)
@@ -1936,10 +2008,12 @@ impl GuiState {
                         .style(theme::search_input(p)),
                     button(text("Send Answer").size(12.5))
                         .padding([8, 12])
-                        .on_press(AppMsg::AnswerQuestion {
-                            request_id: rid,
-                            answer,
-                        })
+                        .on_press_maybe((!answer.trim().is_empty()).then_some(
+                            AppMsg::AnswerQuestion {
+                                request_id: rid,
+                                answer,
+                            }
+                        ),)
                         .style(theme::primary_button(p)),
                 ]
                 .spacing(8)
@@ -2210,12 +2284,29 @@ impl GuiState {
     }
 
     fn view_composer_card<'a>(&'a self, p: Palette, placeholder: &'a str) -> Element<'a, AppMsg> {
-        let input = text_input(placeholder, &self.composer_text)
-            .on_input(AppMsg::ComposerChanged)
-            .on_submit(AppMsg::SubmitPrompt)
+        let line_count = self.composer_content.line_count().clamp(2, 7);
+        let editor_height = (line_count as f32 * 20.0 + 18.0).clamp(56.0, 162.0);
+        let editor = text_editor(&self.composer_content)
+            .placeholder(placeholder)
+            .on_action(AppMsg::ComposerAction)
+            .key_binding(|key_press| {
+                if key_press.status != text_editor::Status::Focused {
+                    return None;
+                }
+                if matches!(
+                    key_press.key.as_ref(),
+                    keyboard::Key::Named(keyboard::key::Named::Enter)
+                ) && (key_press.modifiers.control() || key_press.modifiers.command())
+                {
+                    return Some(text_editor::Binding::Custom(AppMsg::SubmitPrompt));
+                }
+                text_editor::Binding::from_key_press(key_press)
+            })
             .padding([10, 12])
             .size(14)
-            .style(theme::composer_input(p));
+            .wrapping(Wrapping::WordOrGlyph)
+            .height(Length::Fixed(editor_height))
+            .style(theme::composer_editor(p));
 
         let agent_picker = pick_list(
             self.available_agents.as_slice(),
@@ -2233,43 +2324,50 @@ impl GuiState {
         .text_size(12.5)
         .padding([6, 10]);
 
-        let send_btn = if self.is_cancelling() {
-            button(text("Cancelling...").size(13))
-                .padding([8, 14])
-                .on_press(AppMsg::CancelRun)
-                .style(theme::action_chip(p.soft, p.amber, p.amber))
-        } else if self.is_sending() {
-            button(text("Stop").size(13))
-                .padding([8, 14])
-                .on_press(AppMsg::CancelRun)
-                .style(theme::action_chip(p.soft, p.red, p.red))
-        } else {
-            button(text("Send ↑").size(13))
-                .padding([8, 16])
-                .on_press(AppMsg::SubmitPrompt)
-                .style(theme::primary_button(p))
-        };
+        let can_send = self.can_submit_prompt();
+        let send_btn = button(text("Send ↑").size(13))
+            .padding([8, 16])
+            .on_press_maybe(can_send.then_some(AppMsg::SubmitPrompt))
+            .style(theme::primary_button(p));
 
-        container(
-            column![
-                input,
-                row![
-                    text("Agent:").size(12).color(p.muted),
-                    agent_picker,
-                    text("Model:").size(12).color(p.muted),
-                    model_picker,
-                    horizontal_space(),
-                    send_btn,
-                ]
-                .spacing(8)
+        let mut controls = row![
+            row![text("Agent:").size(12).color(p.muted), agent_picker]
+                .spacing(6)
                 .align_y(Alignment::Center),
-            ]
-            .spacing(10),
-        )
-        .padding(14)
-        .width(Length::Fill)
-        .style(move |_| theme::card_shadow(p.card_bg, p.border, 16.0))
-        .into()
+            row![text("Model:").size(12).color(p.muted), model_picker]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            text("Enter: newline · Ctrl+Enter: send")
+                .size(11)
+                .color(p.muted),
+        ]
+        .spacing(8);
+
+        if self.is_cancelling() {
+            controls = controls.push(
+                button(text("Cancelling...").size(13))
+                    .padding([8, 14])
+                    .on_press(AppMsg::CancelRun)
+                    .style(theme::action_chip(p.soft, p.amber, p.amber)),
+            );
+        } else if self.is_sending() {
+            controls = controls.push(
+                button(text("Stop").size(13))
+                    .padding([8, 14])
+                    .on_press(AppMsg::CancelRun)
+                    .style(theme::action_chip(p.soft, p.red, p.red)),
+            );
+        }
+
+        let footer = row![container(controls.wrap()).width(Length::Fill), send_btn]
+            .spacing(10)
+            .align_y(Alignment::Center);
+
+        container(column![editor, footer].spacing(10))
+            .padding(14)
+            .width(Length::Fill)
+            .style(move |_| theme::card_shadow(p.card_bg, p.border, 16.0))
+            .into()
     }
 
     fn view_right_context(&self, p: Palette) -> Element<'_, AppMsg> {
@@ -2730,7 +2828,15 @@ fn render_unified_diff<'a>(diff: &str, p: Palette) -> Element<'a, AppMsg> {
         ..Font::DEFAULT
     };
     let mut col = column![].spacing(2).width(Length::Fill);
-    for line in diff.lines().take(120) {
+    for (count, line) in diff.lines().enumerate() {
+        if count >= 400 {
+            col = col.push(
+                text("... diff truncated at 400 lines ...")
+                    .size(11)
+                    .color(p.muted),
+            );
+            break;
+        }
         let color = if line.starts_with('+') && !line.starts_with("+++") {
             p.green
         } else if line.starts_with('-') && !line.starts_with("---") {
@@ -2740,7 +2846,13 @@ fn render_unified_diff<'a>(diff: &str, p: Palette) -> Element<'a, AppMsg> {
         } else {
             p.muted
         };
-        col = col.push(text(line.to_string()).size(11.5).font(mono).color(color));
+        col = col.push(
+            text(line.to_string())
+                .size(11.5)
+                .font(mono)
+                .wrapping(Wrapping::WordOrGlyph)
+                .color(color),
+        );
     }
     container(col)
         .padding([8, 12])
