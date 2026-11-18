@@ -7,6 +7,7 @@ members = [
     "crates/homecode-tools",
     "crates/homecode-codemode",
     "crates/homecode-session",
+    "crates/homecode-server",
 ]
 
 [workspace.package]
@@ -25,6 +26,7 @@ all = { level = "warn", priority = -1 }
 [workspace.dependencies]
 anyhow = "1.0"
 async-trait = "0.1"
+axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 bytes = "1.10"
 chrono = { version = "0.4", features = ["serde"] }
@@ -58,8 +60,9 @@ strsim = "0.11"
 tempfile = "3.19"
 thiserror = "2.0"
 tokio = { version = "1.44", features = ["full"] }
-tokio-stream = "0.1"
+tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+tower-http = { version = "0.6", features = ["cors"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 url = "2.5"
