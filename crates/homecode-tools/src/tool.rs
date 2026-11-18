@@ -1,0 +1,169 @@
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use homecode_core::agent::AgentRegistry;
+use homecode_core::bus::{Bus, BusEvent};
+use homecode_core::config::Config;
+use homecode_core::id::{self, Prefix};
+use homecode_core::paths::AppPaths;
+use homecode_core::permission::{AskDecision, AskRequest, PermissionBroker, Ruleset};
+use homecode_core::skill::SkillRegistry;
+use homecode_storage::Store;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::sync::oneshot;
+
+use crate::companion::Companions;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolAttachment {
+    pub mime: String,
+    pub url: String,
+    pub filename: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ToolOutput {
+    pub title: String,
+    pub output: String,
+    pub metadata: BTreeMap<String, Value>,
+    pub attachments: Vec<ToolAttachment>,
+}
+
+#[async_trait]
+pub trait TaskRunner: Send + Sync {
+    async fn run_subtask(
+        &self,
+        parent_session_id: &str,
+        subagent_type: &str,
+        description: &str,
+        prompt: &str,
+        task_id: Option<&str>,
+    ) -> Result<String, String>;
+}
+
+#[derive(Clone)]
+pub struct QuestionBroker {
+    bus: Bus,
+    pending: Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>,
+}
+
+impl QuestionBroker {
+    pub fn new(bus: Bus) -> Self {
+        Self {
+            bus,
+            pending: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub async fn ask(&self, session_id: &str, questions: Value) -> Result<Value, String> {
+        let id = id::ascending(Prefix::Question);
+        let (tx, rx) = oneshot::channel();
+        if let Ok(mut map) = self.pending.lock() {
+            map.insert(id.clone(), tx);
+        }
+        self.bus.publish(BusEvent::QuestionAsked {
+            id: id.clone(),
+            session_id: session_id.to_string(),
+            questions,
+        });
+        let answers = rx
+            .await
+            .map_err(|_| "Question was cancelled or rejected".to_string())?;
+        self.bus.publish(BusEvent::QuestionReplied {
+            session_id: session_id.to_string(),
+            request_id: id,
+            answers: answers.clone(),
+        });
+        Ok(answers)
+    }
+
+    pub fn resolve(&self, request_id: &str, answers: Value) -> bool {
+        let sender = self
+            .pending
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(request_id));
+        if let Some(tx) = sender {
+            let _ = tx.send(answers);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ToolContext {
+    pub session_id: String,
+    pub message_id: String,
+    pub call_id: String,
+    pub agent: String,
+    pub workspace_dir: PathBuf,
+    pub worktree: PathBuf,
+    pub paths: AppPaths,
+    pub config: Arc<Config>,
+    pub agents: Arc<AgentRegistry>,
+    pub skills: Arc<SkillRegistry>,
+    pub ruleset: Ruleset,
+    pub permissions: PermissionBroker,
+    pub questions: QuestionBroker,
+    pub bus: Bus,
+    pub store: Store,
+    pub companions: Companions,
+    pub task_runner: Option<Arc<dyn TaskRunner>>,
+}
+
+impl ToolContext {
+    pub async fn ask_permission(
+        &self,
+        permission: &str,
+        patterns: Vec<String>,
+        always: Vec<String>,
+        metadata: Value,
+    ) -> Result<AskDecision, String> {
+        self.permissions
+            .ask(AskRequest {
+                session_id: self.session_id.clone(),
+                permission: permission.to_string(),
+                patterns,
+                always,
+                metadata,
+                ruleset: self.ruleset.clone(),
+            })
+            .await
+    }
+
+    pub fn resolve_path(&self, raw: &str) -> PathBuf {
+        let p = PathBuf::from(raw);
+        if p.is_absolute() {
+            p
+        } else {
+            self.workspace_dir.join(p)
+        }
+    }
+
+    pub fn assert_in_workspace(&self, target: &PathBuf) -> Result<(), String> {
+        let canon_root = std::fs::canonicalize(&self.worktree)
+            .unwrap_or_else(|_| self.worktree.clone());
+        let canon_target = std::fs::canonicalize(target).unwrap_or_else(|_| target.clone());
+        if !canon_target.starts_with(&canon_root) {
+            return Err(format!(
+                "Path '{}' escapes workspace '{}'",
+                target.display(),
+                self.worktree.display()
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+pub trait Tool: Send + Sync {
+    fn id(&self) -> &'static str;
+    fn description(&self) -> String;
+    fn parameters_schema(&self) -> Value;
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String>;
+}
