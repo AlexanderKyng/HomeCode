@@ -106,15 +106,11 @@ pub struct ProviderConfig {
 
 impl ProviderConfig {
     pub fn resolved_base_url(&self) -> Option<&str> {
-        self.base_url
-            .as_deref()
-            .or(self.base_url_camel.as_deref())
+        self.base_url.as_deref().or(self.base_url_camel.as_deref())
     }
 
     pub fn resolved_api_key(&self) -> Option<&str> {
-        self.api_key
-            .as_deref()
-            .or(self.api_key_camel.as_deref())
+        self.api_key.as_deref().or(self.api_key_camel.as_deref())
     }
 }
 
@@ -273,8 +269,8 @@ impl Config {
 }
 
 fn load_jsonc_file(path: &Path) -> Result<Value, ConfigError> {
-    let raw = fs::read_to_string(path)
-        .map_err(|e| ConfigError::Io(path.display().to_string(), e))?;
+    let raw =
+        fs::read_to_string(path).map_err(|e| ConfigError::Io(path.display().to_string(), e))?;
     let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
     parse_jsonc_str(&path.display().to_string(), &raw, base_dir)
 }
@@ -302,7 +298,10 @@ fn interpolate_vars(input: &str, base_dir: &Path) -> String {
             } else {
                 base_dir.join(target)
             };
-            fs::read_to_string(path).unwrap_or_default().trim().to_string()
+            fs::read_to_string(path)
+                .unwrap_or_default()
+                .trim()
+                .to_string()
         })
         .into_owned()
 }
@@ -362,7 +361,9 @@ mod tests {
         let cfg = Config::load(&paths, dir.path()).unwrap();
         assert_eq!(cfg.model.as_deref(), Some("llama/glimmer"));
         assert_eq!(
-            cfg.provider.get("openai").and_then(|p| p.resolved_api_key()),
+            cfg.provider
+                .get("openai")
+                .and_then(|p| p.resolved_api_key()),
             Some("secret-123")
         );
         assert!(cfg.provider.contains_key("llama"));

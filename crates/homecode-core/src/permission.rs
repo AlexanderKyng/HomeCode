@@ -127,10 +127,16 @@ pub struct AskDecision {
     pub message: Option<String>,
 }
 
+struct PendingAsk {
+    tx: oneshot::Sender<AskDecision>,
+    permission: String,
+    always: Vec<String>,
+}
+
 #[derive(Clone)]
 pub struct PermissionBroker {
     bus: Bus,
-    pending: Arc<Mutex<HashMap<String, oneshot::Sender<AskDecision>>>>,
+    pending: Arc<Mutex<HashMap<String, PendingAsk>>>,
     approved_always: Arc<Mutex<Ruleset>>,
     skip_all: bool,
 }
@@ -149,6 +155,13 @@ impl PermissionBroker {
         if let Ok(mut guard) = self.approved_always.lock() {
             *guard = rules;
         }
+    }
+
+    pub fn approved_rules(&self) -> Ruleset {
+        self.approved_always
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
     }
 
     pub fn check(&self, permission: &str, pattern: &str, session_ruleset: &[Rule]) -> Rule {
@@ -205,7 +218,14 @@ impl PermissionBroker {
         let id = id::ascending(Prefix::Permission);
         let (tx, rx) = oneshot::channel();
         if let Ok(mut pending) = self.pending.lock() {
-            pending.insert(id.clone(), tx);
+            pending.insert(
+                id.clone(),
+                PendingAsk {
+                    tx,
+                    permission: req.permission.clone(),
+                    always: req.always.clone(),
+                },
+            );
         }
 
         self.bus.publish(BusEvent::PermissionAsked {
@@ -221,18 +241,6 @@ impl PermissionBroker {
             .await
             .map_err(|_| "Permission request was cancelled".to_string())?;
 
-        if decision.reply == Reply::Always
-            && let Ok(mut guard) = self.approved_always.lock()
-        {
-            for pat in &req.always {
-                guard.push(Rule {
-                    permission: req.permission.clone(),
-                    pattern: pat.clone(),
-                    action: Action::Allow,
-                });
-            }
-        }
-
         let reply_str = match decision.reply {
             Reply::Once => "once",
             Reply::Always => "always",
@@ -245,22 +253,33 @@ impl PermissionBroker {
         });
 
         if decision.reply == Reply::Reject {
-            return Err(decision
-                .message
-                .unwrap_or_else(|| "The user rejected permission for this tool call.".to_string()));
+            return Err(decision.message.unwrap_or_else(|| {
+                "The user rejected permission for this tool call.".to_string()
+            }));
         }
 
         Ok(decision)
     }
 
     pub fn resolve(&self, request_id: &str, decision: AskDecision) -> bool {
-        let sender = self
+        let entry = self
             .pending
             .lock()
             .ok()
             .and_then(|mut map| map.remove(request_id));
-        if let Some(tx) = sender {
-            let _ = tx.send(decision);
+        if let Some(pending) = entry {
+            if decision.reply == Reply::Always
+                && let Ok(mut guard) = self.approved_always.lock()
+            {
+                for pat in pending.always {
+                    guard.push(Rule {
+                        permission: pending.permission.clone(),
+                        pattern: pat,
+                        action: Action::Allow,
+                    });
+                }
+            }
+            let _ = pending.tx.send(decision);
             true
         } else {
             false
@@ -312,11 +331,7 @@ pub fn bash_prefix<'a>(tokens: &'a [&'a str]) -> &'a [&'a str] {
             return &tokens[..take];
         }
     }
-    if tokens.is_empty() {
-        &[]
-    } else {
-        &tokens[..1]
-    }
+    if tokens.is_empty() { &[] } else { &tokens[..1] }
 }
 
 #[cfg(test)]
@@ -337,14 +352,20 @@ mod tests {
                 action: Action::Ask,
             }],
         ]);
-        assert_eq!(evaluate("read", "src/main.rs", &rules).action, Action::Allow);
+        assert_eq!(
+            evaluate("read", "src/main.rs", &rules).action,
+            Action::Allow
+        );
         assert_eq!(evaluate("read", ".env", &rules).action, Action::Ask);
     }
 
     #[test]
     fn bash_arity_prefix_matches_subcommands() {
         assert_eq!(bash_prefix(&["git", "status", "-s"]), &["git", "status"]);
-        assert_eq!(bash_prefix(&["cargo", "run", "--bin", "app"]), &["cargo", "run", "--bin"]);
+        assert_eq!(
+            bash_prefix(&["cargo", "run", "--bin", "app"]),
+            &["cargo", "run", "--bin"]
+        );
         assert_eq!(bash_prefix(&["ls", "-la"]), &["ls"]);
     }
 }

@@ -6,7 +6,6 @@ use globset::{Glob, GlobSetBuilder};
 use grep_searcher::Searcher;
 use grep_searcher::sinks::UTF8;
 use ignore::WalkBuilder;
-use regex::RegexBuilder;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -21,6 +20,8 @@ struct GrepArgs {
     include: Option<Vec<String>>,
     #[serde(default)]
     limit: Option<usize>,
+    #[serde(default)]
+    path: Option<String>,
 }
 
 pub struct GrepTool;
@@ -32,15 +33,18 @@ impl Tool for GrepTool {
     }
 
     fn description(&self) -> String {
-        "Search workspace files. Uses native HomeGrep hybrid/Tree-Sitter search when the HomeGrep companion is installed, and fast built-in exact regex/literal search (`mode: \"exact\"`) always available.".to_string()
+        "Search workspace files. Uses native HomeGrep hybrid/Tree-Sitter search (`mode: \"hybrid\"` or `"
+            .to_string()
+            + "\"symbols\"`) when the HomeGrep companion (`homegrep-mcp` or `homegrep`) is installed, and fast built-in exact regex/literal search (`mode: \"exact\"`) always available."
     }
 
     fn parameters_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "query": { "type": "string", "description": "Conceptual query (hybrid) or literal/regex pattern (exact)" },
-                "mode": { "type": "string", "enum": ["hybrid", "exact"], "description": "Search mode (default: hybrid if HomeGrep is detected, else exact)" },
+                "query": { "type": "string", "description": "Conceptual query (hybrid), symbol query (symbols), or literal/regex pattern (exact)" },
+                "mode": { "type": "string", "enum": ["hybrid", "exact", "symbols"], "description": "Search mode (default: hybrid if HomeGrep is detected, else exact)" },
+                "path": { "type": "string", "description": "Optional repository-relative file path when mode=\"symbols\"" },
                 "include": { "type": "array", "items": { "type": "string" }, "description": "Optional glob filters (e.g. **/*.rs)" },
                 "limit": { "type": "integer", "minimum": 1, "description": "Maximum number of results (default: 50)" }
             },
@@ -61,15 +65,60 @@ impl Tool for GrepTool {
         .await?;
 
         let has_homegrep = ctx.companions.homegrep.is_available();
-        let requested_mode = params.mode.as_deref().unwrap_or(if has_homegrep {
-            "hybrid"
-        } else {
-            "exact"
-        });
-        let limit = params.limit.unwrap_or(50).min(500);
+        let requested_mode =
+            params
+                .mode
+                .as_deref()
+                .unwrap_or(if has_homegrep { "hybrid" } else { "exact" });
+        let limit = params.limit.unwrap_or(50).clamp(1, 500);
+
+        if requested_mode == "symbols" {
+            if !has_homegrep {
+                return Err("HomeGrep companion is required for mode=\"symbols\"".to_string());
+            }
+            let path = params
+                .path
+                .as_deref()
+                .ok_or_else(|| "'path' is required for mode=\"symbols\"".to_string())?;
+            let inspect_mode = if params.query.trim().is_empty() {
+                "inventory"
+            } else {
+                "ranked"
+            };
+            let val = ctx
+                .companions
+                .homegrep
+                .request(
+                    "inspect.symbols",
+                    json!({
+                        "path": path,
+                        "mode": inspect_mode,
+                        "query": (!params.query.trim().is_empty()).then_some(params.query.as_str()),
+                        "page_size": limit.clamp(1, 100),
+                    }),
+                )
+                .await?;
+            let mut metadata = BTreeMap::new();
+            metadata.insert("mode".into(), json!("symbols"));
+            metadata.insert("companion".into(), json!("homegrep"));
+            return Ok(ToolOutput {
+                title: format!("HomeGrep symbols: {path}"),
+                output: format_homegrep_result(&val),
+                metadata,
+                ..Default::default()
+            });
+        }
 
         if requested_mode == "hybrid" {
             if !has_homegrep {
+                if !ctx.companions.homegrep.is_enabled() {
+                    return exact_search(
+                        &ctx.workspace_dir,
+                        &params.query,
+                        params.include.as_deref(),
+                        limit,
+                    );
+                }
                 return exact_search(&ctx.workspace_dir, &params.query, params.include.as_deref(), limit)
                     .map(|mut out| {
                         out.output = format!(
@@ -80,7 +129,7 @@ impl Tool for GrepTool {
                     });
             }
 
-            let res = ctx
+            let val = ctx
                 .companions
                 .homegrep
                 .request(
@@ -92,35 +141,18 @@ impl Tool for GrepTool {
                         "limit": limit,
                     }),
                 )
-                .await;
+                .await
+                .map_err(|err| format!("HomeGrep hybrid search failed: {err}"))?;
 
-            match res {
-                Ok(val) => {
-                    let formatted = format_homegrep_result(&val);
-                    let mut metadata = BTreeMap::new();
-                    metadata.insert("mode".into(), json!("hybrid"));
-                    metadata.insert("companion".into(), json!("homegrep"));
-                    return Ok(ToolOutput {
-                        title: format!("HomeGrep: {}", params.query),
-                        output: formatted,
-                        metadata,
-                        ..Default::default()
-                    });
-                }
-                Err(err) => {
-                    let mut fallback = exact_search(
-                        &ctx.workspace_dir,
-                        &params.query,
-                        params.include.as_deref(),
-                        limit,
-                    )?;
-                    fallback.output = format!(
-                        "[HomeGrep hybrid query failed ({err}); exact search fallback]\n{}",
-                        fallback.output
-                    );
-                    return Ok(fallback);
-                }
-            }
+            let mut metadata = BTreeMap::new();
+            metadata.insert("mode".into(), json!("hybrid"));
+            metadata.insert("companion".into(), json!("homegrep"));
+            return Ok(ToolOutput {
+                title: format!("HomeGrep: {}", params.query),
+                output: format_homegrep_result(&val),
+                metadata,
+                ..Default::default()
+            });
         }
 
         exact_search(
@@ -196,7 +228,6 @@ fn exact_search(
         matches.extend(file_hits);
     }
 
-    let _ = RegexBuilder::new("");
     let count = matches.len();
     let mut metadata = BTreeMap::new();
     metadata.insert("mode".into(), json!("exact"));
@@ -215,6 +246,7 @@ fn exact_search(
 }
 
 fn format_homegrep_result(val: &Value) -> String {
+    // Format 1: NDJSON daemon (`items: [{ path, startLine, endLine, content }]`)
     if let Some(items) = val.get("items").and_then(Value::as_array) {
         if items.is_empty() {
             return "No matches found.".to_string();
@@ -231,5 +263,52 @@ fn format_homegrep_result(val: &Value) -> String {
             .collect::<Vec<_>>()
             .join("\n\n");
     }
+
+    // Format 2: `homegrep-mcp` `search_files` (`files: [{ path, score, rank, analysis_status, content_indexed }]`)
+    if let Some(files) = val.get("files").and_then(Value::as_array) {
+        if files.is_empty() {
+            return "No files matched.".to_string();
+        }
+        return files
+            .iter()
+            .map(|f| {
+                let rank = f.get("rank").and_then(Value::as_u64).unwrap_or(0);
+                let path = f.get("path").and_then(Value::as_str).unwrap_or("?");
+                let score = f.get("score").and_then(Value::as_f64).unwrap_or(0.0);
+                let status = f
+                    .get("analysis_status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                format!("#{rank} {path} (score={score:.3}, analysis={status})")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+
+    // Format 3: `homegrep-mcp` `inspect_file_symbols` (`symbols: [{ name, qualified_name, category, start_line, end_line, score }]`)
+    if let Some(symbols) = val.get("symbols").and_then(Value::as_array) {
+        if symbols.is_empty() {
+            return "No symbols found.".to_string();
+        }
+        return symbols
+            .iter()
+            .map(|s| {
+                let name = s
+                    .get("qualified_name")
+                    .and_then(Value::as_str)
+                    .or_else(|| s.get("name").and_then(Value::as_str))
+                    .unwrap_or("?");
+                let cat = s
+                    .get("category")
+                    .and_then(Value::as_str)
+                    .unwrap_or("symbol");
+                let start = s.get("start_line").and_then(Value::as_u64).unwrap_or(1);
+                let end = s.get("end_line").and_then(Value::as_u64).unwrap_or(start);
+                format!("- [{cat}] {name} (L{start}-L{end})")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+
     serde_json::to_string_pretty(val).unwrap_or_else(|_| val.to_string())
 }

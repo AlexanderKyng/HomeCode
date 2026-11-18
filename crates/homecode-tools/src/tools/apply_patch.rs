@@ -19,9 +19,18 @@ struct ApplyPatchArgs {
 
 #[derive(Debug, PartialEq)]
 enum Hunk {
-    Add { path: String, contents: String },
-    Delete { path: String },
-    Update { path: String, move_path: Option<String>, chunks: Vec<UpdateChunk> },
+    Add {
+        path: String,
+        contents: String,
+    },
+    Delete {
+        path: String,
+    },
+    Update {
+        path: String,
+        move_path: Option<String>,
+        chunks: Vec<UpdateChunk>,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -167,9 +176,8 @@ impl Tool for ApplyPatchTool {
                 summary_lines.push(format!("D {}", item.src.display()));
             } else {
                 if let Some(parent) = item.dst.parent() {
-                    fs::create_dir_all(parent).map_err(|e| {
-                        format!("Failed to create dir '{}': {e}", parent.display())
-                    })?;
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("Failed to create dir '{}': {e}", parent.display()))?;
                 }
                 fs::write(&item.dst, &item.new_content)
                     .map_err(|e| format!("Failed to write '{}': {e}", item.dst.display()))?;
@@ -180,11 +188,7 @@ impl Tool for ApplyPatchTool {
                     file: item.dst.display().to_string(),
                 });
                 let hashed = hash::format_hashed_lines(&item.new_content, 1);
-                summary_lines.push(format!(
-                    "M {}\n{}",
-                    item.dst.display(),
-                    hashed.output
-                ));
+                summary_lines.push(format!("M {}\n{}", item.dst.display(), hashed.output));
             }
             let _ = item.diff;
         }
@@ -294,7 +298,11 @@ fn parse_patch(raw: &str) -> Result<Vec<Hunk>, String> {
     Ok(hunks)
 }
 
-fn apply_chunks(original: &str, chunks: &[UpdateChunk], path_label: &str) -> Result<String, String> {
+fn apply_chunks(
+    original: &str,
+    chunks: &[UpdateChunk],
+    path_label: &str,
+) -> Result<String, String> {
     let mut lines: Vec<String> = original.split('\n').map(str::to_string).collect();
     let mut cursor = 0usize;
 

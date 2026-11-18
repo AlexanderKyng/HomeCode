@@ -48,7 +48,10 @@ pub async fn stream(http: &Client, req: &LlmRequest, tx: EventSender) -> Result<
         body.insert("system".into(), Value::Array(system_blocks));
     }
 
-    body.insert("messages".into(), Value::Array(lower_messages(&req.messages)));
+    body.insert(
+        "messages".into(),
+        Value::Array(lower_messages(&req.messages)),
+    );
 
     if !req.tools.is_empty() {
         body.insert("tools".into(), Value::Array(lower_tools(&req.tools)));
@@ -308,9 +311,7 @@ fn lower_tools(tools: &[ToolSpec]) -> Vec<Value> {
 
 fn lower_messages(messages: &[Message]) -> Vec<Value> {
     let mut out = Vec::new();
-    let last_user_idx = messages
-        .iter()
-        .rposition(|m| m.role == MessageRole::User);
+    let last_user_idx = messages.iter().rposition(|m| m.role == MessageRole::User);
 
     for (idx, msg) in messages.iter().enumerate() {
         match msg.role {

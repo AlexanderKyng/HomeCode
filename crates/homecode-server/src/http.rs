@@ -41,10 +41,7 @@ pub fn build_router(engine: Arc<SessionEngine>) -> Router {
         .route("/skill", get(list_skills))
         .route("/tool/ids", get(list_tool_ids))
         .route("/session", get(list_sessions).post(create_session))
-        .route(
-            "/session/{id}",
-            get(get_session).delete(delete_session),
-        )
+        .route("/session/{id}", get(get_session).delete(delete_session))
         .route(
             "/session/{id}/message",
             get(list_messages).post(post_message_sync),
@@ -297,18 +294,12 @@ async fn post_prompt_async(
     StatusCode::NO_CONTENT
 }
 
-async fn abort_session(
-    State(state): State<ServerState>,
-    Path(id): Path<String>,
-) -> StatusCode {
+async fn abort_session(State(state): State<ServerState>, Path(id): Path<String>) -> StatusCode {
     state.engine.cancel(&id);
     StatusCode::NO_CONTENT
 }
 
-async fn list_todos(
-    State(state): State<ServerState>,
-    Path(id): Path<String>,
-) -> impl IntoResponse {
+async fn list_todos(State(state): State<ServerState>, Path(id): Path<String>) -> impl IntoResponse {
     match state.engine.store.list_todos(&id) {
         Ok(todos) => (StatusCode::OK, Json(json!(todos))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),

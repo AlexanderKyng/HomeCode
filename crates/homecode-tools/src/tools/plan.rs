@@ -48,6 +48,15 @@ impl Tool for PlanEnterTool {
             )
             .await?;
 
+        if answer_matches_decline(&answer, &["no", "cancel", "reject", "stay"]) {
+            return Ok(ToolOutput {
+                title: "Plan mode declined".into(),
+                output: "User declined switching to Plan mode; staying in Build mode.".into(),
+                metadata: BTreeMap::from([("answer".into(), answer)]),
+                ..Default::default()
+            });
+        }
+
         let mut metadata = BTreeMap::new();
         metadata.insert("switchAgent".into(), json!("plan"));
         metadata.insert("answer".into(), answer);
@@ -89,7 +98,10 @@ impl Tool for PlanExitTool {
 
         let todos = parse_todo_items(&params.plan);
         if todos.is_empty() {
-            return Err("Plan must include a `## TODO` checklist with at least one `- [ ] ...` item.".into());
+            return Err(
+                "Plan must include a `## TODO` checklist with at least one `- [ ] ...` item."
+                    .into(),
+            );
         }
 
         let plan_dir = ctx.paths.data.join("plans");
@@ -112,6 +124,21 @@ impl Tool for PlanExitTool {
                 }]),
             )
             .await?;
+
+        if answer_matches_decline(&answer, &["revise", "no", "reject", "cancel"]) {
+            return Ok(ToolOutput {
+                title: "Plan revision requested".into(),
+                output: format!(
+                    "User requested revisions. Plan kept at {}; staying in Plan mode.",
+                    plan_file.display()
+                ),
+                metadata: BTreeMap::from([
+                    ("planFile".into(), json!(plan_file.display().to_string())),
+                    ("answer".into(), answer),
+                ]),
+                ..Default::default()
+            });
+        }
 
         ctx.store
             .replace_todos(&ctx.session_id, &todos)
@@ -139,18 +166,57 @@ impl Tool for PlanExitTool {
     }
 }
 
+fn answer_matches_decline(answer: &Value, decline_words: &[&str]) -> bool {
+    let text = match answer {
+        Value::String(s) => s.trim().to_ascii_lowercase(),
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|item| match item {
+                Value::String(s) => Some(s.as_str()),
+                Value::Array(inner) => inner.first().and_then(Value::as_str),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+            .trim()
+            .to_ascii_lowercase(),
+        _ => String::new(),
+    };
+    !text.is_empty()
+        && decline_words
+            .iter()
+            .any(|w| text == *w || text.starts_with(w))
+}
+
 fn parse_todo_items(plan: &str) -> Vec<TodoItem> {
-    plan.lines()
-        .filter_map(|line| {
-            let trimmed = line.trim();
-            let content = trimmed
+    let mut in_todo = false;
+    let mut todos = Vec::new();
+    let mut has_todo_heading = false;
+
+    for line in plan.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') {
+            let heading = trimmed.trim_start_matches('#').trim();
+            in_todo = heading.eq_ignore_ascii_case("TODO");
+            if in_todo {
+                has_todo_heading = true;
+            }
+            continue;
+        }
+        if !in_todo && has_todo_heading {
+            continue;
+        }
+        if in_todo
+            && let Some(content) = trimmed
                 .strip_prefix("- [ ] ")
-                .or_else(|| trimmed.strip_prefix("* [ ] "))?;
-            Some(TodoItem {
+                .or_else(|| trimmed.strip_prefix("* [ ] "))
+        {
+            todos.push(TodoItem {
                 content: content.trim().to_string(),
                 status: TodoStatus::Pending,
                 priority: TodoPriority::Medium,
-            })
-        })
-        .collect()
+            });
+        }
+    }
+    todos
 }

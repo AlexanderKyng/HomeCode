@@ -114,15 +114,32 @@ impl Tool for CodeModeExecuteTool {
         .await
         .map_err(|e| format!("Code Mode worker panicked: {e}"))??;
 
-        let mut final_text = serde_json::to_string_pretty(&json!({
+        let mut final_val = json!({
             "executionID": execution_id,
             "result": output,
-        }))
-        .unwrap_or_else(|_| output.to_string());
+        });
+        let mut final_text =
+            serde_json::to_string_pretty(&final_val).unwrap_or_else(|_| output.to_string());
 
         if final_text.len() > MAX_AGGREGATE_BYTES {
-            let truncated: String = final_text.chars().take(MAX_AGGREGATE_BYTES).collect();
-            final_text = format!("{truncated}\n\n[Code Mode output truncated at 96 KB]");
+            let trimmed_preview: String = serde_json::to_string(&output)
+                .unwrap_or_default()
+                .chars()
+                .take(MAX_AGGREGATE_BYTES / 2)
+                .collect();
+            final_val = json!({
+                "executionID": execution_id,
+                "truncated": true,
+                "truncatedAtBytes": MAX_AGGREGATE_BYTES,
+                "result": {
+                    "ok": output.get("ok").cloned().unwrap_or(json!(true)),
+                    "preview": trimmed_preview,
+                    "logs": output.get("logs").cloned().unwrap_or_else(|| json!([])),
+                    "toolCalls": output.get("toolCalls").cloned().unwrap_or(json!(0)),
+                },
+            });
+            final_text =
+                serde_json::to_string_pretty(&final_val).unwrap_or_else(|_| final_val.to_string());
         }
 
         let mut metadata = BTreeMap::new();
@@ -166,9 +183,9 @@ fn run_sandboxed_js(
     let mutation_sem = Arc::new(Semaphore::new(1));
     let logs: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
 
-    let resolved_box =
-        Arc::new(std::sync::Mutex::new(None::<Result<String, String>>));
+    let resolved_box = Arc::new(std::sync::Mutex::new(None::<Result<String, String>>));
     let box_clone = Arc::clone(&resolved_box);
+    let timed_out_js = Arc::clone(&timed_out);
 
     let setup_res: Result<(), String> = js_ctx.with(|qctx| {
         let globals = qctx.globals();
@@ -220,9 +237,12 @@ fn run_sandboxed_js(
                     .to_string();
                 }
                 let Some(tool) = tools_map.get(&tool_name) else {
+                    let hint = crate::catalog::closest_tool_name(&catalog_ref, &tool_name)
+                        .map(|c| format!(" Did you mean `tools.{c}`?"))
+                        .unwrap_or_default();
                     return json!({
                         "ok": false,
-                        "error": format!("Unknown tool '{tool_name}'. Call search({{ query: \"{tool_name}\" }}) to list valid tools.")
+                        "error": format!("Unknown tool '{tool_name}'.{hint} Call search({{ query: \"{tool_name}\" }}) to list valid tools.")
                     })
                     .to_string();
                 };
@@ -244,6 +264,8 @@ fn run_sandboxed_js(
                 let sem_clone = Arc::clone(&mut_sem);
                 let parent_call_id = ctx_ref.call_id.clone();
 
+                let timeout_flag = Arc::clone(&timed_out_js);
+                let tool_name_async = tool_name.clone();
                 let exec_res = handle_ref.block_on(async move {
                     let _permit = if mutating {
                         Some(sem_clone.acquire().await.ok())
@@ -251,7 +273,20 @@ fn run_sandboxed_js(
                         None
                     };
                     child_ctx.call_id = format!("{parent_call_id}:{n}");
-                    tool_clone.execute(parsed_args, &child_ctx).await
+                    match tokio::time::timeout(
+                        Duration::from_secs(TIMEOUT_SECS),
+                        tool_clone.execute(parsed_args, &child_ctx),
+                    )
+                    .await
+                    {
+                        Ok(res) => res,
+                        Err(_) => {
+                            timeout_flag.store(true, Ordering::Relaxed);
+                            Err(format!(
+                                "Nested tool '{tool_name_async}' timed out after {TIMEOUT_SECS}s"
+                            ))
+                        }
+                    }
                 });
 
                 match exec_res {
@@ -301,9 +336,9 @@ fn run_sandboxed_js(
             const __origLog = console.log;
             console.log = (...args) => __origLog(args.map(a => typeof a === 'string' ? a : JSON.stringify(a)).join(' '));
             const search = (opts) => JSON.parse(__hc_search(JSON.stringify(opts || {{}})));
-            const tools = {{}};
+            const __toolsTarget = {{ search }};
             for (const __name of {tool_names_json}) {{
-                tools[__name] = (args) => {{
+                __toolsTarget[__name] = (args) => {{
                     const res = JSON.parse(__hc_invoke(__name, JSON.stringify(args || {{}})));
                     if (!res.ok) {{
                         const hint = res.expectedSignature ? ` (Expected: ${{res.expectedSignature}})` : '';
@@ -312,6 +347,17 @@ fn run_sandboxed_js(
                     return res;
                 }};
             }}
+            const tools = new Proxy(__toolsTarget, {{
+                get(target, prop) {{
+                    if (typeof prop === 'string' && !(prop in target) && prop !== 'then') {{
+                        return (args) => {{
+                            const res = JSON.parse(__hc_invoke(prop, JSON.stringify(args || {{}})));
+                            throw new Error(res.error || `Unknown tool '${{prop}}'`);
+                        }};
+                    }}
+                    return target[prop];
+                }}
+            }});
             const parallel = (tasks) => {{
                 if (!Array.isArray(tasks)) throw new Error('parallel expects an array of functions or values');
                 return tasks.map(t => typeof t === 'function' ? t() : t);
@@ -338,7 +384,8 @@ fn run_sandboxed_js(
             .set("__hc_resolve", resolve_fn)
             .map_err(|e| e.to_string())?;
 
-        let wrapped = format!("(async () => {{\n{code}\n}})()");
+        let prepared_code = prepare_program_body(code);
+        let wrapped = format!("(async () => {{\n{prepared_code}\n}})()");
         let promise_val: JsValue = qctx
             .eval(wrapped)
             .map_err(|e| format_quickjs_error(&qctx, e))?;
@@ -392,7 +439,10 @@ fn run_sandboxed_js(
             let val: Value = serde_json::from_str(&json_str).unwrap_or(Value::String(json_str));
             let mut f = Map::new();
             f.insert("ok".into(), json!(true));
-            f.insert("toolCalls".into(), json!(call_count.load(Ordering::Relaxed)));
+            f.insert(
+                "toolCalls".into(),
+                json!(call_count.load(Ordering::Relaxed)),
+            );
             f.insert("logs".into(), json!(collected_logs));
             trace.write("aggregate_returned", f);
             Ok(json!({
@@ -415,6 +465,53 @@ fn run_sandboxed_js(
             }))
         }
     }
+}
+
+fn prepare_program_body(code: &str) -> String {
+    let trimmed = code.trim();
+    if trimmed.is_empty() || trimmed.contains("return ") || trimmed.contains("return;") {
+        return code.to_string();
+    }
+    let lines: Vec<&str> = trimmed.lines().collect();
+    let Some(last_idx) = lines
+        .iter()
+        .rposition(|l| !l.trim().is_empty() && !l.trim_start().starts_with("//"))
+    else {
+        return code.to_string();
+    };
+    let last_trim = lines[last_idx].trim().trim_end_matches(';').trim();
+    let non_expr_prefixes = [
+        "const ",
+        "let ",
+        "var ",
+        "function ",
+        "async function",
+        "class ",
+        "for ",
+        "for(",
+        "while ",
+        "while(",
+        "if ",
+        "if(",
+        "try",
+        "catch",
+        "finally",
+        "switch",
+        "throw ",
+    ];
+    if last_trim.is_empty()
+        || last_trim.ends_with('{')
+        || last_trim.ends_with('}')
+        || non_expr_prefixes.iter().any(|p| last_trim.starts_with(p))
+    {
+        return code.to_string();
+    }
+    let mut out = lines[..last_idx].join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out.push_str(&format!("return ({last_trim});"));
+    out
 }
 
 fn ctx_owned_for_nested(base: &ToolContext, order: usize) -> ToolContext {

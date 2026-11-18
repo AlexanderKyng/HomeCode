@@ -9,8 +9,10 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 static SENSITIVE_KEY_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)(authorization|cookie|password|passwd|secret|token|api[_-]?key|private[_-]?key)")
-        .expect("valid regex")
+    Regex::new(
+        r"(?i)(authorization|cookie|password|passwd|secret|token|api[_-]?key|private[_-]?key)",
+    )
+    .expect("valid regex")
 });
 static SECRET_TEXT_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)(\bBearer\s+)[A-Za-z0-9._~+/=-]+|((?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret)\s*[:=]\s*)[^\s,;]+")
@@ -72,7 +74,12 @@ pub struct TraceLogger {
 }
 
 impl TraceLogger {
-    pub fn new(root_data_dir: &Path, session_id: &str, message_id: &str, decision_id: &str) -> Self {
+    pub fn new(
+        root_data_dir: &Path,
+        session_id: &str,
+        message_id: &str,
+        decision_id: &str,
+    ) -> Self {
         let execution_id = Uuid::new_v4().to_string();
         let safe_session: String = session_id
             .chars()

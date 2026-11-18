@@ -57,10 +57,7 @@ impl Tool for QuestionTool {
         let params: QuestionArgs = serde_json::from_value(args)
             .map_err(|e| format!("Invalid question parameters: {e}"))?;
 
-        let answers = ctx
-            .questions
-            .ask(&ctx.session_id, params.questions)
-            .await?;
+        let answers = ctx.questions.ask(&ctx.session_id, params.questions).await?;
 
         Ok(ToolOutput {
             title: "User answered".into(),

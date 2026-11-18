@@ -34,11 +34,10 @@ impl Tool for InvalidTool {
     }
 
     async fn execute(&self, args: Value, _ctx: &ToolContext) -> Result<ToolOutput, String> {
-        let params: InvalidArgs = serde_json::from_value(args)
-            .unwrap_or(InvalidArgs {
-                tool: "unknown".into(),
-                error: "invalid arguments".into(),
-            });
+        let params: InvalidArgs = serde_json::from_value(args).unwrap_or(InvalidArgs {
+            tool: "unknown".into(),
+            error: "invalid arguments".into(),
+        });
         Err(format!(
             "The arguments provided to tool `{}` are invalid: {}",
             params.tool, params.error

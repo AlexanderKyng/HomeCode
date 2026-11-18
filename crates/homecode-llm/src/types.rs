@@ -56,6 +56,7 @@ pub struct ProviderEndpoint {
 pub struct LlmRequest {
     pub session_id: String,
     pub is_subagent: bool,
+    pub slot_id: Option<usize>,
     pub endpoint: ProviderEndpoint,
     pub system_blocks: Vec<String>,
     pub messages: Vec<Message>,

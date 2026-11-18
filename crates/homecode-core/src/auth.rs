@@ -52,8 +52,8 @@ impl AuthStore {
             return Ok(Self::default());
         }
 
-        let raw = fs::read_to_string(path)
-            .map_err(|e| AuthError::Io(path.display().to_string(), e))?;
+        let raw =
+            fs::read_to_string(path).map_err(|e| AuthError::Io(path.display().to_string(), e))?;
         let entries: BTreeMap<String, AuthEntry> = serde_json::from_str(&raw)?;
         Ok(Self { entries })
     }
@@ -92,8 +92,12 @@ impl AuthStore {
         if let Some(entry) = self.entries.get(provider_id) {
             match entry {
                 AuthEntry::Api { key } if !key.is_empty() => return Some(key.clone()),
-                AuthEntry::Oauth { access, .. } if !access.is_empty() => return Some(access.clone()),
-                AuthEntry::WellKnown { token, .. } if !token.is_empty() => return Some(token.clone()),
+                AuthEntry::Oauth { access, .. } if !access.is_empty() => {
+                    return Some(access.clone());
+                }
+                AuthEntry::WellKnown { token, .. } if !token.is_empty() => {
+                    return Some(token.clone());
+                }
                 _ => {}
             }
         }
@@ -101,7 +105,11 @@ impl AuthStore {
         let env_candidates: &[&str] = match provider_id {
             "openai" => &["OPENAI_API_KEY"],
             "anthropic" => &["ANTHROPIC_API_KEY"],
-            "google" => &["GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", "GOOGLE_API_KEY"],
+            "google" => &[
+                "GEMINI_API_KEY",
+                "GOOGLE_GENERATIVE_AI_API_KEY",
+                "GOOGLE_API_KEY",
+            ],
             "openrouter" => &["OPENROUTER_API_KEY"],
             _ => &[],
         };

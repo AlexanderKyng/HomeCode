@@ -74,7 +74,8 @@ impl AgentRegistry {
             AgentInfo {
                 name: "build".to_string(),
                 description: Some(
-                    "The default agent. Executes tools based on configured permissions.".to_string(),
+                    "The default agent. Executes tools based on configured permissions."
+                        .to_string(),
                 ),
                 mode: AgentMode::Primary,
                 native: true,
@@ -360,7 +361,9 @@ pub fn parse_model_ref(raw: &str) -> Option<ModelRef> {
 }
 
 pub fn split_frontmatter(raw: &str) -> Option<(Value, &str)> {
-    let trimmed = raw.strip_prefix("---\n").or_else(|| raw.strip_prefix("---\r\n"))?;
+    let trimmed = raw
+        .strip_prefix("---\n")
+        .or_else(|| raw.strip_prefix("---\r\n"))?;
     let end = trimmed.find("\n---")?;
     let yaml_src = &trimmed[..end];
     let body = &trimmed[end + 4..].trim_start_matches(['\r', '\n']);
@@ -379,7 +382,11 @@ fn parse_markdown_agent(
         .get("name")
         .and_then(|v| v.as_str())
         .map(str::to_string)
-        .or_else(|| path.file_stem().and_then(|s| s.to_str()).map(str::to_string))?;
+        .or_else(|| {
+            path.file_stem()
+                .and_then(|s| s.to_str())
+                .map(str::to_string)
+        })?;
 
     let mode = match meta.get("mode").and_then(|v| v.as_str()) {
         Some("primary") => AgentMode::Primary,
@@ -393,22 +400,34 @@ fn parse_markdown_agent(
 
     Some(AgentInfo {
         name,
-        description: meta.get("description").and_then(|v| v.as_str()).map(str::to_string),
+        description: meta
+            .get("description")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
         mode,
         native: false,
-        hidden: meta.get("hidden").and_then(|v| v.as_bool()).unwrap_or(false),
+        hidden: meta
+            .get("hidden")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
         temperature: meta
             .get("temperature")
             .and_then(|v| v.as_f64())
             .map(|f| f as f32),
         top_p: meta.get("top_p").and_then(|v| v.as_f64()).map(|f| f as f32),
-        color: meta.get("color").and_then(|v| v.as_str()).map(str::to_string),
+        color: meta
+            .get("color")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
         permission: permission::merge(&[defaults, user_perm, &perm]),
         model: meta
             .get("model")
             .and_then(|v| v.as_str())
             .and_then(parse_model_ref),
-        variant: meta.get("variant").and_then(|v| v.as_str()).map(str::to_string),
+        variant: meta
+            .get("variant")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
         prompt: if body.trim().is_empty() {
             None
         } else {

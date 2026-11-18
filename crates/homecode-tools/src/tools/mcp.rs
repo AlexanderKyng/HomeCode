@@ -235,11 +235,8 @@ pub async fn connect_configured_mcp_tools(cfg: &Config) -> Vec<Arc<dyn Tool>> {
                 let Some(tname) = item.get("name").and_then(Value::as_str) else {
                     continue;
                 };
-                let sanitized = format!(
-                    "{}_{}",
-                    sanitize_ident(server_name),
-                    sanitize_ident(tname)
-                );
+                let sanitized =
+                    format!("{}_{}", sanitize_ident(server_name), sanitize_ident(tname));
                 let leaked: &'static str = Box::leak(sanitized.into_boxed_str());
                 tools.push(Arc::new(McpToolWrapper {
                     full_id: leaked,
@@ -263,6 +260,12 @@ pub async fn connect_configured_mcp_tools(cfg: &Config) -> Vec<Arc<dyn Tool>> {
 
 fn sanitize_ident(raw: &str) -> String {
     raw.chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect()
 }

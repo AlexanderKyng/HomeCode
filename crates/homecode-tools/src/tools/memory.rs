@@ -12,7 +12,11 @@ struct MemoryArgs {
     #[serde(default)]
     query: Option<String>,
     #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
     wing: Option<String>,
+    #[serde(default)]
+    topic: Option<String>,
     #[serde(default)]
     room: Option<String>,
     #[serde(default)]
@@ -20,9 +24,17 @@ struct MemoryArgs {
     #[serde(default)]
     content: Option<String>,
     #[serde(default)]
+    author: Option<String>,
+    #[serde(default)]
     agent_name: Option<String>,
     #[serde(default)]
     last_n: Option<usize>,
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    tool_name: Option<String>,
+    #[serde(default)]
+    context: Option<String>,
 }
 
 pub struct MemoryTool;
@@ -46,12 +58,18 @@ impl Tool for MemoryTool {
                     "enum": ["search", "write", "read", "status", "policy_list", "policy_check", "skill_list"]
                 },
                 "query": { "type": "string" },
-                "wing": { "type": "string" },
-                "room": { "type": "string" },
+                "scope": { "type": "string", "description": "Memory scope (alias: wing)" },
+                "wing": { "type": "string", "description": "Legacy alias for scope" },
+                "topic": { "type": "string", "description": "Memory topic (alias: room)" },
+                "room": { "type": "string", "description": "Legacy alias for topic" },
                 "limit": { "type": "integer" },
                 "content": { "type": "string" },
+                "author": { "type": "string" },
                 "agent_name": { "type": "string" },
-                "last_n": { "type": "integer" }
+                "last_n": { "type": "integer" },
+                "command": { "type": "string", "description": "Shell command for policy_check" },
+                "tool_name": { "type": "string", "description": "Tool name for policy_check" },
+                "context": { "type": "string", "description": "Extra context for policy_check" }
             },
             "required": ["subtool"]
         })
@@ -69,12 +87,19 @@ impl Tool for MemoryTool {
             });
         }
 
-        let default_wing = ctx
+        let default_scope = ctx
             .worktree
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "default".to_string());
-        let wing = params.wing.clone().unwrap_or(default_wing);
+        let explicit_scope = params.scope.clone().or_else(|| params.wing.clone());
+        let scope = explicit_scope.clone().unwrap_or(default_scope);
+        let topic = params.topic.clone().or_else(|| params.room.clone());
+        let author = params
+            .author
+            .as_deref()
+            .or(params.agent_name.as_deref())
+            .unwrap_or(&ctx.agent);
 
         let payload = match params.subtool.as_str() {
             "search" => {
@@ -85,8 +110,8 @@ impl Tool for MemoryTool {
                     .ok_or_else(|| "'query' is required for memory search".to_string())?;
                 json!({
                     "query": query,
-                    "wing": wing,
-                    "room": params.room,
+                    "scope": scope,
+                    "topic": topic,
                     "limit": params.limit.unwrap_or(5).clamp(1, 10),
                 })
             }
@@ -98,9 +123,9 @@ impl Tool for MemoryTool {
                     .ok_or_else(|| "'content' is required for memory write".to_string())?;
                 json!({
                     "content": content,
-                    "wing": wing,
-                    "room": params.room.as_deref().unwrap_or("general"),
-                    "author": params.agent_name.as_deref().unwrap_or(&ctx.agent),
+                    "scope": scope,
+                    "topic": topic.as_deref().unwrap_or("general"),
+                    "author": author,
                     "session_id": ctx.session_id,
                     "producer": "homecode-rust",
                     "workspace_id": ctx.worktree.display().to_string(),
@@ -108,16 +133,26 @@ impl Tool for MemoryTool {
             }
             "read" => {
                 json!({
-                    "wing": params.wing,
-                    "author": params.agent_name,
+                    "scope": explicit_scope,
                     "limit": params.last_n.or(params.limit).unwrap_or(10).clamp(1, 100),
                 })
             }
-            "policy_list" | "policy_check" | "skill_list" => {
+            "policy_list" => {
                 json!({
-                    "scope": wing,
-                    "query": params.query,
-                    "content": params.content,
+                    "scope": explicit_scope.as_deref().unwrap_or("shared"),
+                })
+            }
+            "policy_check" => {
+                json!({
+                    "scope": explicit_scope.as_deref().unwrap_or("shared"),
+                    "command": params.command,
+                    "tool_name": params.tool_name,
+                    "context": params.context.or(params.content).or(params.query).unwrap_or_default(),
+                })
+            }
+            "skill_list" => {
+                json!({
+                    "scope": explicit_scope.as_deref().unwrap_or("shared"),
                 })
             }
             "status" => json!({}),
@@ -132,7 +167,7 @@ impl Tool for MemoryTool {
 
         let mut metadata = BTreeMap::new();
         metadata.insert("subtool".into(), json!(params.subtool));
-        metadata.insert("wing".into(), json!(wing));
+        metadata.insert("scope".into(), json!(scope));
 
         Ok(ToolOutput {
             title: format!("memory.{}", params.subtool),

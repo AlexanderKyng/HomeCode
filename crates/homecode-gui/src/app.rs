@@ -97,6 +97,7 @@ pub enum AppMsg {
     CancelRun,
     NewTask,
     SelectSession(String),
+    DeleteSession(String),
     SelectAgent(String),
     SelectModel(String),
     SwitchConversationTab(ConversationTab),
@@ -414,11 +415,44 @@ impl GuiState {
                 Task::none()
             }
             AppMsg::SelectAgent(agent) => {
-                self.selected_agent = agent;
+                self.selected_agent = agent.clone();
+                if let (Some(engine), Some(sid)) = (&self.engine, &self.active_session_id)
+                    && let Ok(Some(mut session)) = engine.store.get_session(sid)
+                {
+                    session.agent = Some(agent);
+                    let _ = engine.store.upsert_session(&session);
+                    engine.bus.publish(BusEvent::SessionUpdated {
+                        info: Box::new(session),
+                    });
+                }
                 Task::none()
             }
             AppMsg::SelectModel(model) => {
-                self.selected_model = model;
+                self.selected_model = model.clone();
+                if let (Some(engine), Some(sid)) = (&self.engine, &self.active_session_id)
+                    && let Ok(Some(mut session)) = engine.store.get_session(sid)
+                {
+                    session.model = (model != "default")
+                        .then(|| parse_model_ref(&model))
+                        .flatten();
+                    let _ = engine.store.upsert_session(&session);
+                    engine.bus.publish(BusEvent::SessionUpdated {
+                        info: Box::new(session),
+                    });
+                }
+                Task::none()
+            }
+            AppMsg::DeleteSession(sid) => {
+                if let Some(engine) = self.engine.clone() {
+                    let _ = engine.store.delete_session(&sid);
+                    if self.active_session_id.as_deref() == Some(sid.as_str()) {
+                        self.active_session_id = None;
+                        self.messages.clear();
+                        self.todos.clear();
+                        self.screen = Screen::NewSession;
+                    }
+                    self.refresh_sessions(&engine);
+                }
                 Task::none()
             }
             AppMsg::SwitchConversationTab(tab) => {
@@ -457,7 +491,9 @@ impl GuiState {
             }
             AppMsg::AnswerQuestion { request_id, answer } => {
                 if let Some(engine) = &self.engine {
-                    engine.questions.resolve(&request_id, Value::String(answer));
+                    engine
+                        .questions
+                        .resolve(&request_id, serde_json::json!([[answer]]));
                 }
                 self.pending_questions.retain(|q| q.id != request_id);
                 Task::none()
@@ -895,22 +931,30 @@ impl GuiState {
                     s.title.clone()
                 };
                 sessions_col = sessions_col.push(
-                    button(
-                        column![
-                            text(title)
-                                .size(13)
-                                .color(if is_active { p.ink } else { p.muted }),
-                            text(format_ts_short(s.time_updated))
-                                .size(11)
-                                .color(p.muted),
-                        ]
-                        .spacing(2)
-                        .width(Length::Fill),
-                    )
-                    .width(Length::Fill)
-                    .padding([7, 10])
-                    .on_press(AppMsg::SelectSession(sid))
-                    .style(theme::pill_button(p, is_active)),
+                    row![
+                        button(
+                            column![
+                                text(title)
+                                    .size(13)
+                                    .color(if is_active { p.ink } else { p.muted }),
+                                text(format_ts_short(s.time_updated))
+                                    .size(11)
+                                    .color(p.muted),
+                            ]
+                            .spacing(2)
+                            .width(Length::Fill),
+                        )
+                        .width(Length::Fill)
+                        .padding([7, 10])
+                        .on_press(AppMsg::SelectSession(sid.clone()))
+                        .style(theme::pill_button(p, is_active)),
+                        button(text("×").size(12).color(p.muted))
+                            .padding([6, 8])
+                            .on_press(AppMsg::DeleteSession(sid))
+                            .style(theme::pill_button(p, false)),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
                 );
             }
         }
@@ -1214,7 +1258,11 @@ impl GuiState {
         .padding([12, 18])
         .width(Length::Fill);
 
-        let files = collect_file_changes(&self.messages);
+        let active_session = self
+            .active_session_id
+            .as_deref()
+            .and_then(|id| self.sessions.iter().find(|s| s.id == id));
+        let files = collect_file_changes(active_session, &self.messages);
 
         let main_feed: Element<'_, AppMsg> = match self.conversation_tab {
             ConversationTab::Messages => {
@@ -1717,7 +1765,11 @@ impl GuiState {
             }
         }
 
-        let files = collect_file_changes(&self.messages);
+        let active_session = self
+            .active_session_id
+            .as_deref()
+            .and_then(|id| self.sessions.iter().find(|s| s.id == id));
+        let files = collect_file_changes(active_session, &self.messages);
         let modified_cnt = files.iter().filter(|f| f.status == "M").count();
         let added_cnt = files.iter().filter(|f| f.status == "A").count();
         let deleted_cnt = files.iter().filter(|f| f.status == "D").count();
@@ -2067,8 +2119,26 @@ fn part_ids(part: &Part) -> (&str, &str) {
     }
 }
 
-fn collect_file_changes(messages: &[IrMessage]) -> Vec<FileChangeSummary> {
+fn collect_file_changes(
+    session: Option<&Session>,
+    messages: &[IrMessage],
+) -> Vec<FileChangeSummary> {
     let mut map: BTreeMap<String, FileChangeSummary> = BTreeMap::new();
+    if let Some(summary) = session.and_then(|s| s.summary.as_ref()) {
+        for d in &summary.diffs {
+            if let Some(fp) = &d.file {
+                map.insert(
+                    fp.clone(),
+                    FileChangeSummary {
+                        path: fp.clone(),
+                        status: _diff_status_label(d).to_string(),
+                        additions: d.additions,
+                        deletions: d.deletions,
+                    },
+                );
+            }
+        }
+    }
     for msg in messages {
         for part in &msg.parts {
             match part {

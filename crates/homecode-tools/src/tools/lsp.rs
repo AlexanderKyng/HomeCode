@@ -227,10 +227,7 @@ impl Tool for LspTool {
         let params: LspArgs =
             serde_json::from_value(args).map_err(|e| format!("Invalid lsp parameters: {e}"))?;
         let target = ctx.resolve_path(&params.file_path);
-        let ext = target
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("");
+        let ext = target.extension().and_then(|e| e.to_str()).unwrap_or("");
 
         let client = self.get_client(&ctx.worktree, ext).await?;
         let uri = format!("file://{}", target.display());

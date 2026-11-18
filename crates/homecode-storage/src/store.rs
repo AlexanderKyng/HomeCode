@@ -78,7 +78,10 @@ impl Store {
         })
     }
 
-    fn with_conn<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T, StorageError>) -> Result<T, StorageError> {
+    fn with_conn<T>(
+        &self,
+        f: impl FnOnce(&mut Connection) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
         let mut guard = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         f(&mut guard)
     }
@@ -116,8 +119,16 @@ impl Store {
             .filter(|s| !s.diffs.is_empty())
             .map(|s| serde_json::to_string(&s.diffs))
             .transpose()?;
-        let revert = session.revert.as_ref().map(serde_json::to_string).transpose()?;
-        let model = session.model.as_ref().map(serde_json::to_string).transpose()?;
+        let revert = session
+            .revert
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let model = session
+            .model
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
 
         self.with_conn(|conn| {
             conn.execute(
@@ -198,7 +209,11 @@ impl Store {
         })
     }
 
-    pub fn list_sessions(&self, project_id: Option<&str>, limit: usize) -> Result<Vec<Session>, StorageError> {
+    pub fn list_sessions(
+        &self,
+        project_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Session>, StorageError> {
         self.with_conn(|conn| {
             let sql = if project_id.is_some() {
                 "SELECT id, project_id, workspace_id, parent_id, slug, directory, path, title, version,

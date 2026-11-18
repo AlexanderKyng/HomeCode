@@ -60,13 +60,7 @@ pub async fn run_tui(
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend).map_err(|e| e.to_string())?;
 
-    let res = event_loop(
-        &mut terminal,
-        engine,
-        &mut session.id,
-        initial_prompt,
-    )
-    .await;
+    let res = event_loop(&mut terminal, engine, &mut session.id, initial_prompt).await;
 
     let _ = disable_raw_mode();
     let _ = execute!(terminal.backend_mut(), LeaveAlternateScreen);
@@ -87,6 +81,7 @@ async fn event_loop(
     let mut scroll_offset: u16 = 0;
     let mut auto_scroll = true;
     let mut pending_perm: Option<PendingPermission> = None;
+    let mut pending_question: Option<(String, String, String)> = None;
     let mut current_agent = engine.agents.default_agent(&engine.config).to_string();
     let mut current_model = engine
         .default_model_for_agent(&current_agent)
@@ -261,8 +256,20 @@ async fn event_loop(
                     .block(
                         Block::default()
                             .borders(Borders::ALL)
-                            .title(" Permission Request ")
-                            .style(Style::default().fg(Color::Yellow)),
+                            .title(" Permission Request "),
+                    )
+                    .wrap(Wrap { trim: false });
+                    f.render_widget(modal, area);
+                } else if let Some((_, prompt_q, q_buf)) = &pending_question {
+                    let area = centered_rect(70, 32, f.area());
+                    f.render_widget(Clear, area);
+                    let modal = Paragraph::new(format!(
+                        "{prompt_q}\n\nAnswer: {q_buf}_\n\n[Enter] Submit   [Esc] Cancel"
+                    ))
+                    .block(
+                        Block::default()
+                            .borders(Borders::ALL)
+                            .title(" Question "),
                     )
                     .wrap(Wrap { trim: false });
                     f.render_widget(modal, area);
@@ -322,6 +329,15 @@ async fn event_loop(
                     Ok(BusEvent::PermissionAsked { id, session_id: sid, permission, patterns, .. }) if sid == *session_id => {
                         pending_perm = Some(PendingPermission { id, permission, patterns });
                     }
+                    Ok(BusEvent::QuestionAsked { id, session_id: sid, questions }) if sid == *session_id => {
+                        let qtext = questions
+                            .as_array()
+                            .and_then(|arr| arr.first())
+                            .and_then(|item| item.get("question").and_then(|v| v.as_str()))
+                            .unwrap_or("Input requested:")
+                            .to_string();
+                        pending_question = Some((id, qtext, String::new()));
+                    }
                     _ => {}
                 }
             }
@@ -344,6 +360,30 @@ async fn event_loop(
                         KeyCode::Char('n') | KeyCode::Esc => {
                             engine.reply_permission(&perm.id, Reply::Reject, None);
                             pending_perm = None;
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+
+                if let Some((ref qid, _, ref mut q_buf)) = pending_question {
+                    match key.code {
+                        KeyCode::Enter => {
+                            let ans = q_buf.trim().to_string();
+                            let id_done = qid.clone();
+                            pending_question = None;
+                            engine.questions.resolve(&id_done, serde_json::json!([[ans]]));
+                        }
+                        KeyCode::Esc => {
+                            let id_done = qid.clone();
+                            pending_question = None;
+                            engine.questions.resolve(&id_done, serde_json::json!([["No"]]));
+                        }
+                        KeyCode::Backspace => {
+                            q_buf.pop();
+                        }
+                        KeyCode::Char(c) => {
+                            q_buf.push(c);
                         }
                         _ => {}
                     }

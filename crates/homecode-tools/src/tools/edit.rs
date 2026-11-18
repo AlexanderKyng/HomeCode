@@ -129,7 +129,9 @@ impl Tool for EditTool {
             let next = replace_fuzzy(&original, &old_lf, &new_lf, params.replace_all)?;
             (next, "Applied replacement.".to_string())
         } else {
-            return Err("Provide either `edits` (hash-anchored) or `oldString` + `newString`.".into());
+            return Err(
+                "Provide either `edits` (hash-anchored) or `oldString` + `newString`.".into(),
+            );
         };
 
         let diff = TextDiff::from_lines(&original, &updated_lf)
@@ -192,7 +194,10 @@ fn apply_hash_edits(original: &str, edits: &[HashEdit]) -> Result<(String, Strin
                     continue;
                 };
                 if line_no == 0 || line_no > lines.len() {
-                    errors.push(format!("edit[{idx}] line {line_no} out of range (1..={})", lines.len()));
+                    errors.push(format!(
+                        "edit[{idx}] line {line_no} out of range (1..={})",
+                        lines.len()
+                    ));
                     continue;
                 }
                 let actual = hash_line(&lines[line_no - 1]);
@@ -212,7 +217,9 @@ fn apply_hash_edits(original: &str, edits: &[HashEdit]) -> Result<(String, Strin
                 let (Some(line_no), Some(expected_hash), Some(content)) =
                     (edit.line, edit.hash.as_deref(), edit.content.as_deref())
                 else {
-                    errors.push(format!("edit[{idx}] insert_after requires line, hash, content"));
+                    errors.push(format!(
+                        "edit[{idx}] insert_after requires line, hash, content"
+                    ));
                     continue;
                 };
                 if line_no == 0 || line_no > lines.len() {
@@ -299,7 +306,11 @@ fn apply_hash_edits(original: &str, edits: &[HashEdit]) -> Result<(String, Strin
     }
 
     // Apply from bottom to top so earlier line indices remain valid.
-    planned.sort_by(|a, b| b.start_idx.cmp(&a.start_idx).then(b.end_idx.cmp(&a.end_idx)));
+    planned.sort_by(|a, b| {
+        b.start_idx
+            .cmp(&a.start_idx)
+            .then(b.end_idx.cmp(&a.end_idx))
+    });
     let applied = planned.len();
     for p in planned {
         lines.splice(p.start_idx..p.end_idx, p.replacement);
@@ -371,7 +382,10 @@ fn replace_fuzzy(
             }
         }
         if !multi && let Some(start) = found_idx {
-            let mut next: Vec<String> = content_lines[..start].iter().map(|s| s.to_string()).collect();
+            let mut next: Vec<String> = content_lines[..start]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
             next.extend(new_str.split('\n').map(str::to_string));
             next.extend(
                 content_lines[start + search_lines.len()..]
@@ -413,7 +427,10 @@ fn replace_fuzzy(
         }
 
         if let Some((start, _)) = best {
-            let mut next: Vec<String> = content_lines[..start].iter().map(|s| s.to_string()).collect();
+            let mut next: Vec<String> = content_lines[..start]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
             next.extend(new_str.split('\n').map(str::to_string));
             next.extend(
                 content_lines[start + search_lines.len()..]

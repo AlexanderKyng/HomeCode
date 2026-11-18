@@ -47,10 +47,7 @@ async fn stream_http(
     tx: EventSender,
 ) -> Result<(), LlmError> {
     body.insert("stream".into(), json!(true));
-    let url = format!(
-        "{}/responses",
-        req.endpoint.base_url.trim_end_matches('/')
-    );
+    let url = format!("{}/responses", req.endpoint.base_url.trim_end_matches('/'));
     let mut builder = http.post(&url).json(&Value::Object(body));
     if let Some(key) = &req.endpoint.api_key
         && !key.is_empty()
@@ -94,10 +91,7 @@ async fn stream_websocket(
     body: &Map<String, Value>,
     tx: EventSender,
 ) -> Result<(), LlmError> {
-    let http_url = format!(
-        "{}/responses",
-        req.endpoint.base_url.trim_end_matches('/')
-    );
+    let http_url = format!("{}/responses", req.endpoint.base_url.trim_end_matches('/'));
     let ws_url = http_url
         .replacen("https://", "wss://", 1)
         .replacen("http://", "ws://", 1);
@@ -158,22 +152,15 @@ impl StreamState {
 
         match ev.kind.as_str() {
             "response.output_text.delta" => {
-                if self.in_reasoning {
-                    self.in_reasoning = false;
-                    let _ = tx
-                        .send(LlmEvent::ReasoningEnd {
-                            opaque_id: None,
-                            encrypted_content: None,
-                        })
-                        .await;
-                }
                 if let Some(delta) = ev.delta
                     && !delta.is_empty()
                 {
                     let _ = tx.send(LlmEvent::TextDelta(delta)).await;
                 }
             }
-            "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
+            "response.reasoning_summary_text.delta"
+            | "response.reasoning_text.delta"
+            | "response.reasoning_summary.delta" => {
                 if !self.in_reasoning {
                     self.in_reasoning = true;
                     let _ = tx.send(LlmEvent::ReasoningStart).await;
@@ -240,8 +227,12 @@ impl StreamState {
                                 .map(str::to_string)
                                 .or_else(|| pending.map(|p| p.2))
                                 .unwrap_or_else(|| "{}".to_string());
-                            let arguments = serde_json::from_str::<Value>(&raw_args)
-                                .unwrap_or(Value::String(raw_args));
+                            let arguments = if raw_args.trim().is_empty() {
+                                json!({})
+                            } else {
+                                serde_json::from_str::<Value>(&raw_args)
+                                    .unwrap_or(Value::String(raw_args))
+                            };
                             self.finish_reason = Some("tool-calls".to_string());
                             let _ = tx
                                 .send(LlmEvent::ToolCall {
@@ -255,10 +246,8 @@ impl StreamState {
                             if self.in_reasoning {
                                 self.in_reasoning = false;
                             }
-                            let opaque_id = item
-                                .get("id")
-                                .and_then(Value::as_str)
-                                .map(str::to_string);
+                            let opaque_id =
+                                item.get("id").and_then(Value::as_str).map(str::to_string);
                             let encrypted_content = item
                                 .get("encrypted_content")
                                 .and_then(Value::as_str)
@@ -358,7 +347,10 @@ fn build_body(req: &LlmRequest) -> Map<String, Value> {
 
     let store = req.store.unwrap_or(false);
     body.insert("store".into(), json!(store));
-    body.insert("input".into(), Value::Array(lower_input(&req.messages, store)));
+    body.insert(
+        "input".into(),
+        Value::Array(lower_input(&req.messages, store)),
+    );
 
     if !req.tools.is_empty() {
         body.insert("tools".into(), Value::Array(lower_tools(&req.tools)));
@@ -444,6 +436,12 @@ fn lower_input(messages: &[Message], store: bool) -> Vec<Value> {
                             encrypted_content,
                             ..
                         } => {
+                            if !text_items.is_empty() {
+                                items.push(json!({
+                                    "role": "assistant",
+                                    "content": std::mem::take(&mut text_items),
+                                }));
+                            }
                             if store {
                                 if let Some(id) = opaque_id {
                                     items.push(json!({ "type": "item_reference", "id": id }));

@@ -69,18 +69,41 @@ impl Tool for BashTool {
             .await?;
         }
 
-        let tokens: Vec<&str> = params.command.split_whitespace().collect();
-        let prefix = bash_prefix(&tokens);
-        let always_pattern = if prefix.is_empty() {
-            "*".to_string()
-        } else {
-            format!("{} *", prefix.join(" "))
-        };
+        let subcommands = split_shell_subcommands(&params.command);
+        let mut always_patterns = Vec::new();
+        for sub in &subcommands {
+            let tokens: Vec<&str> = sub.split_whitespace().collect();
+            for tok in tokens.iter().skip(1) {
+                let cleaned = tok.trim_matches(|c| c == '"' || c == '\'');
+                if (cleaned.starts_with('/') && !cleaned.starts_with("/dev/"))
+                    || cleaned.starts_with("..")
+                {
+                    let resolved = if std::path::Path::new(cleaned).is_absolute() {
+                        std::path::PathBuf::from(cleaned)
+                    } else {
+                        cwd.join(cleaned)
+                    };
+                    ctx.assert_in_workspace(&resolved)?;
+                }
+            }
+            let prefix = bash_prefix(&tokens);
+            let pat = if prefix.is_empty() {
+                "*".to_string()
+            } else {
+                format!("{} *", prefix.join(" "))
+            };
+            if !always_patterns.contains(&pat) {
+                always_patterns.push(pat);
+            }
+        }
+        if always_patterns.is_empty() {
+            always_patterns.push("*".to_string());
+        }
 
         ctx.ask_permission(
             "bash",
             vec![params.command.clone()],
-            vec![always_pattern],
+            always_patterns,
             json!({ "command": params.command, "description": params.description }),
         )
         .await?;
@@ -116,57 +139,71 @@ impl Tool for BashTool {
         let mut stdout = child.stdout.take();
         let mut stderr = child.stderr.take();
 
+        let out_buf = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<u8>::new()));
+        let err_buf = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<u8>::new()));
+
+        let out_clone = std::sync::Arc::clone(&out_buf);
+        let err_clone = std::sync::Arc::clone(&err_buf);
         let read_all = async {
-            let mut out_buf = Vec::new();
-            let mut err_buf = Vec::new();
             let (r1, r2, status) = tokio::join!(
-                async {
+                async move {
                     if let Some(ref mut s) = stdout {
-                        let _ = s.read_to_end(&mut out_buf).await;
+                        let mut chunk = [0u8; 4096];
+                        while let Ok(n) = s.read(&mut chunk).await {
+                            if n == 0 {
+                                break;
+                            }
+                            out_clone.lock().await.extend_from_slice(&chunk[..n]);
+                        }
                     }
                 },
-                async {
+                async move {
                     if let Some(ref mut s) = stderr {
-                        let _ = s.read_to_end(&mut err_buf).await;
+                        let mut chunk = [0u8; 4096];
+                        while let Ok(n) = s.read(&mut chunk).await {
+                            if n == 0 {
+                                break;
+                            }
+                            err_clone.lock().await.extend_from_slice(&chunk[..n]);
+                        }
                     }
                 },
                 child.wait()
             );
             let _ = (r1, r2);
-            (status, out_buf, err_buf)
+            status
         };
 
         let timed_out;
-        let (exit_code, combined) = match tokio::time::timeout(
-            Duration::from_millis(timeout_ms),
-            read_all,
-        )
-        .await
-        {
-            Ok((status_res, out_buf, err_buf)) => {
-                timed_out = false;
-                let code = status_res
-                    .map(|s| s.code().unwrap_or(-1))
-                    .unwrap_or(-1);
-                let mut text = String::from_utf8_lossy(&out_buf).into_owned();
-                let err_text = String::from_utf8_lossy(&err_buf);
-                if !err_text.is_empty() {
-                    if !text.is_empty() && !text.ends_with('\n') {
-                        text.push('\n');
-                    }
-                    text.push_str(&err_text);
+        let exit_code =
+            match tokio::time::timeout(Duration::from_millis(timeout_ms), read_all).await {
+                Ok(status_res) => {
+                    timed_out = false;
+                    Some(status_res.map(|s| s.code().unwrap_or(-1)).unwrap_or(-1))
                 }
-                (Some(code), text)
+                Err(_) => {
+                    timed_out = true;
+                    let _ = child.kill().await;
+                    None
+                }
+            };
+
+        let out_bytes = out_buf.lock().await;
+        let err_bytes = err_buf.lock().await;
+        let mut combined = String::from_utf8_lossy(&out_bytes).into_owned();
+        let err_text = String::from_utf8_lossy(&err_bytes);
+        if !err_text.is_empty() {
+            if !combined.is_empty() && !combined.ends_with('\n') {
+                combined.push('\n');
             }
-            Err(_) => {
-                timed_out = true;
-                let _ = child.kill().await;
-                (
-                    None,
-                    format!("Command timed out after {timeout_ms}ms."),
-                )
+            combined.push_str(&err_text);
+        }
+        if timed_out {
+            if !combined.is_empty() && !combined.ends_with('\n') {
+                combined.push('\n');
             }
-        };
+            combined.push_str(&format!("[Command timed out after {timeout_ms}ms]"));
+        }
 
         let overflow_dir = ctx.paths.data.join("tool-output");
         let trunc = truncate_output(
@@ -203,4 +240,55 @@ impl Tool for BashTool {
             ..Default::default()
         })
     }
+}
+
+fn split_shell_subcommands(command: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let bytes = command.as_bytes();
+    let mut start = 0;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut i = 0;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' && !in_single && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        if b == b'\'' && !in_double {
+            in_single = !in_single;
+            i += 1;
+            continue;
+        }
+        if b == b'"' && !in_single {
+            in_double = !in_double;
+            i += 1;
+            continue;
+        }
+        if !in_single && !in_double {
+            let sep_len = if bytes[i..].starts_with(b"&&") || bytes[i..].starts_with(b"||") {
+                2
+            } else if matches!(b, b';' | b'|' | b'\n') {
+                1
+            } else {
+                0
+            };
+            if sep_len > 0 {
+                let slice = command[start..i].trim();
+                if !slice.is_empty() {
+                    parts.push(slice);
+                }
+                i += sep_len;
+                start = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    let tail = command[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
 }

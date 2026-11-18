@@ -15,8 +15,8 @@ use homecode_core::command::CommandRegistry;
 use homecode_core::config::Config;
 use homecode_core::id::{self, Prefix};
 use homecode_core::ir::{
-    Message, MessageRole, ModelRef, Part, Project, Session, SessionStatus, ToolState, ToolStateKind,
-    Usage,
+    DiffStatus, FileDiff, Message, MessageRole, ModelRef, Part, Project, Session, SessionStatus,
+    SessionSummary, ToolState, ToolStateKind, Usage,
 };
 use homecode_core::paths::AppPaths;
 use homecode_core::permission::{AskDecision, PermissionBroker, Reply};
@@ -70,9 +70,8 @@ impl SessionEngine {
 
         let canon_dir = fs::canonicalize(&workspace_dir).unwrap_or(workspace_dir);
         let (worktree, is_git) = detect_worktree(&canon_dir);
-        let config = Arc::new(
-            Config::load(&paths, &canon_dir).map_err(|e| format!("Config error: {e}"))?,
-        );
+        let config =
+            Arc::new(Config::load(&paths, &canon_dir).map_err(|e| format!("Config error: {e}"))?);
         let config_dirs = config.config_directories(&paths, &canon_dir);
         let auth_store = AuthStore::load(&paths.auth_path()).unwrap_or_default();
 
@@ -101,11 +100,8 @@ impl SessionEngine {
             permissions.load_approved(saved_perms);
         }
 
-        let companions = Companions::detect(
-            config.homemem.as_ref(),
-            config.homegrep.as_ref(),
-            &worktree,
-        );
+        let companions =
+            Companions::detect(config.homemem.as_ref(), config.homegrep.as_ref(), &worktree);
         let mut registry = ToolRegistry::with_builtins(&companions, false);
         for mcp_tool in mcp::connect_configured_mcp_tools(&config).await {
             registry.register(mcp_tool);
@@ -147,7 +143,8 @@ impl SessionEngine {
     ) -> Result<Session, String> {
         let now = Utc::now().timestamp_millis();
         let session_id = id::descending(Prefix::Session);
-        let agent = agent_name.unwrap_or_else(|| self.agents.default_agent(&self.config).to_string());
+        let agent =
+            agent_name.unwrap_or_else(|| self.agents.default_agent(&self.config).to_string());
         let resolved_model = model.or_else(|| self.default_model_for_agent(&agent));
 
         let session = Session {
@@ -201,14 +198,18 @@ impl SessionEngine {
         }
     }
 
-    pub fn reply_permission(&self, request_id: &str, reply: Reply, message: Option<String>) -> bool {
+    pub fn reply_permission(
+        &self,
+        request_id: &str,
+        reply: Reply,
+        message: Option<String>,
+    ) -> bool {
         let ok = self
             .permissions
             .resolve(request_id, AskDecision { reply, message });
         if ok && reply == Reply::Always {
-            // Persist project-level rules if updated
-            let rules = self.permissions.check("*", "*", &[]);
-            let _ = rules;
+            let rules = self.permissions.approved_rules();
+            let _ = self.store.save_permissions(&self.project.id, &rules);
         }
         ok
     }
@@ -345,11 +346,14 @@ impl SessionEngine {
         self.bus.publish(BusEvent::MessageUpdated {
             info: Box::new(user_msg.clone()),
         });
-        let _ = self.store.save_messages_batch(std::slice::from_ref(&user_msg));
+        let _ = self
+            .store
+            .save_messages_batch(std::slice::from_ref(&user_msg));
 
         let instructions_block = load_workspace_instructions(&self.workspace_dir, &self.config);
         let mut last_assistant: Option<Message> = None;
         let mut recent_tool_sigs: Vec<String> = Vec::new();
+        let mut pinned_slot: Option<homecode_llm::llama_server::SlotGuard> = None;
 
         let max_steps = {
             let active_agent = session.agent.as_deref().unwrap_or("build");
@@ -389,11 +393,23 @@ impl SessionEngine {
                 .map_err(|e| e.to_string())?
             };
 
+            if pinned_slot.is_none()
+                && let Some(llama) = &endpoint.llama_server
+            {
+                let key = format!("{}:{}", endpoint.provider_id, endpoint.base_url);
+                let guard = self
+                    .llm
+                    .slots()
+                    .acquire(&key, &session.id, llama.slots, session.parent_id.is_some())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                pinned_slot = Some(guard);
+            }
+
             let mut system_blocks = Vec::new();
-            let base_prompt = agent_info
-                .prompt
-                .clone()
-                .unwrap_or_else(|| prompts::select_system_prompt(&endpoint.protocol, &endpoint.model_id));
+            let base_prompt = agent_info.prompt.clone().unwrap_or_else(|| {
+                prompts::select_system_prompt(&endpoint.protocol, &endpoint.model_id)
+            });
             system_blocks.push(base_prompt);
             system_blocks.push(prompts::environment_block(
                 &endpoint.provider_id,
@@ -410,17 +426,17 @@ impl SessionEngine {
                 system_blocks.push(instructions_block.clone());
             }
 
-            // Prepare messages for this step, adding mode reminder only on the latest user turn.
-            let mut prompt_messages = history.clone();
+            // Compaction boundary & oversized tool-output pruning on long histories.
+            maybe_compact_history(&self.store, &self.bus, session, &mut history);
+            let mut prompt_messages = slice_from_last_compaction(&history);
+            prune_old_tool_outputs(&mut prompt_messages);
             apply_mode_reminder(&mut prompt_messages, &agent_info.name);
             if step == max_steps {
-                prompt_messages.push(synthetic_user_msg(
-                    &session.id,
-                    prompts::MAX_STEPS_PROMPT,
-                ));
+                prompt_messages.push(synthetic_user_msg(&session.id, prompts::MAX_STEPS_PROMPT));
             }
 
-            let active_tools = self.resolve_active_tools(&agent_info, &endpoint.protocol, &endpoint.model_id);
+            let active_tools =
+                self.resolve_active_tools(&agent_info, &endpoint.protocol, &endpoint.model_id);
             let tool_specs: Vec<ToolSpec> = if step == max_steps {
                 Vec::new()
             } else {
@@ -434,9 +450,10 @@ impl SessionEngine {
                     .collect()
             };
 
-            let req = LlmRequest {
+            let base_req = LlmRequest {
                 session_id: session.id.clone(),
                 is_subagent: session.parent_id.is_some(),
+                slot_id: pinned_slot.as_ref().map(|g| g.slot_id),
                 endpoint,
                 system_blocks,
                 messages: prompt_messages,
@@ -472,168 +489,207 @@ impl SessionEngine {
                 info: Box::new(assistant_msg.clone()),
             });
 
-            let mut rx = self.llm.stream(req);
             let mut current_text_idx: Option<usize> = None;
             let mut current_reasoning_idx: Option<usize> = None;
             let mut pending_tool_calls: Vec<(String, String, Value)> = Vec::new();
             let mut stream_error: Option<String> = None;
             let mut finish_reason = String::from("stop");
 
-            while let Some(ev) = rx.recv().await {
+            for attempt in 0..=2u32 {
+                stream_error = None;
+                let mut rx = self.llm.stream(base_req.clone());
+                let mut produced_any = false;
+
+                while let Some(ev) = rx.recv().await {
+                    if cancel_flag.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    match ev {
+                        LlmEvent::TextDelta(delta) => {
+                            produced_any = true;
+                            let idx = match current_text_idx {
+                                Some(i) => i,
+                                None => {
+                                    let part_id = id::ascending(Prefix::Part);
+                                    let part = Part::Text {
+                                        id: part_id.clone(),
+                                        session_id: session.id.clone(),
+                                        message_id: assistant_msg_id.clone(),
+                                        text: String::new(),
+                                        synthetic: false,
+                                        ignored: false,
+                                    };
+                                    assistant_msg.parts.push(part.clone());
+                                    self.bus.publish(BusEvent::PartUpdated {
+                                        part: Box::new(part),
+                                    });
+                                    let new_idx = assistant_msg.parts.len() - 1;
+                                    current_text_idx = Some(new_idx);
+                                    new_idx
+                                }
+                            };
+                            if let Some(Part::Text { id, text, .. }) =
+                                assistant_msg.parts.get_mut(idx)
+                            {
+                                text.push_str(&delta);
+                                self.bus.publish(BusEvent::PartDelta {
+                                    session_id: session.id.clone(),
+                                    message_id: assistant_msg_id.clone(),
+                                    part_id: id.clone(),
+                                    field: "text".into(),
+                                    delta,
+                                });
+                            }
+                        }
+                        LlmEvent::ReasoningStart => {
+                            produced_any = true;
+                            let part_id = id::ascending(Prefix::Part);
+                            let part = Part::Reasoning {
+                                id: part_id,
+                                session_id: session.id.clone(),
+                                message_id: assistant_msg_id.clone(),
+                                text: String::new(),
+                                opaque_id: None,
+                                encrypted_content: None,
+                            };
+                            assistant_msg.parts.push(part.clone());
+                            self.bus.publish(BusEvent::PartUpdated {
+                                part: Box::new(part),
+                            });
+                            current_reasoning_idx = Some(assistant_msg.parts.len() - 1);
+                        }
+                        LlmEvent::ReasoningDelta(delta) => {
+                            produced_any = true;
+                            let idx = match current_reasoning_idx {
+                                Some(i) => i,
+                                None => {
+                                    let part_id = id::ascending(Prefix::Part);
+                                    let part = Part::Reasoning {
+                                        id: part_id,
+                                        session_id: session.id.clone(),
+                                        message_id: assistant_msg_id.clone(),
+                                        text: String::new(),
+                                        opaque_id: None,
+                                        encrypted_content: None,
+                                    };
+                                    assistant_msg.parts.push(part.clone());
+                                    self.bus.publish(BusEvent::PartUpdated {
+                                        part: Box::new(part),
+                                    });
+                                    let new_idx = assistant_msg.parts.len() - 1;
+                                    current_reasoning_idx = Some(new_idx);
+                                    new_idx
+                                }
+                            };
+                            if let Some(Part::Reasoning { id, text, .. }) =
+                                assistant_msg.parts.get_mut(idx)
+                            {
+                                text.push_str(&delta);
+                                self.bus.publish(BusEvent::PartDelta {
+                                    session_id: session.id.clone(),
+                                    message_id: assistant_msg_id.clone(),
+                                    part_id: id.clone(),
+                                    field: "text".into(),
+                                    delta,
+                                });
+                            }
+                        }
+                        LlmEvent::ReasoningEnd {
+                            opaque_id,
+                            encrypted_content,
+                        } => {
+                            if let Some(idx) = current_reasoning_idx.take()
+                                && let Some(Part::Reasoning {
+                                    opaque_id: oid,
+                                    encrypted_content: enc,
+                                    ..
+                                }) = assistant_msg.parts.get_mut(idx)
+                            {
+                                *oid = opaque_id;
+                                *enc = encrypted_content;
+                            }
+                        }
+                        LlmEvent::ToolCall {
+                            id: call_id,
+                            name,
+                            arguments,
+                        } => {
+                            produced_any = true;
+                            current_text_idx = None;
+                            let part = Part::Tool {
+                                id: id::ascending(Prefix::Part),
+                                session_id: session.id.clone(),
+                                message_id: assistant_msg_id.clone(),
+                                call_id: call_id.clone(),
+                                tool: name.clone(),
+                                state: ToolState {
+                                    status: ToolStateKind::Running,
+                                    input: arguments.clone(),
+                                    title: None,
+                                    output: None,
+                                    error: None,
+                                    metadata: BTreeMap::new(),
+                                    time_start: Some(Utc::now().timestamp_millis()),
+                                    time_end: None,
+                                },
+                            };
+                            assistant_msg.parts.push(part.clone());
+                            self.bus.publish(BusEvent::PartUpdated {
+                                part: Box::new(part),
+                            });
+                            pending_tool_calls.push((call_id, name, arguments));
+                        }
+                        LlmEvent::StepFinish { reason, usage } => {
+                            finish_reason = reason;
+                            assistant_msg.tokens = usage.clone();
+                            session.tokens.input += usage.input;
+                            session.tokens.output += usage.output;
+                            session.tokens.reasoning += usage.reasoning;
+                            session.tokens.cache.read += usage.cache.read;
+                            session.tokens.cache.write += usage.cache.write;
+                        }
+                        LlmEvent::Error(err) => {
+                            stream_error = Some(err);
+                        }
+                        LlmEvent::Done => break,
+                    }
+                }
+
                 if cancel_flag.load(Ordering::SeqCst) {
-                    break;
+                    return Err("Session cancelled".into());
                 }
-                match ev {
-                    LlmEvent::TextDelta(delta) => {
-                        let idx = match current_text_idx {
-                            Some(i) => i,
-                            None => {
-                                let part_id = id::ascending(Prefix::Part);
-                                let part = Part::Text {
-                                    id: part_id.clone(),
-                                    session_id: session.id.clone(),
-                                    message_id: assistant_msg_id.clone(),
-                                    text: String::new(),
-                                    synthetic: false,
-                                    ignored: false,
-                                };
-                                assistant_msg.parts.push(part.clone());
-                                self.bus.publish(BusEvent::PartUpdated {
-                                    part: Box::new(part),
-                                });
-                                let new_idx = assistant_msg.parts.len() - 1;
-                                current_text_idx = Some(new_idx);
-                                new_idx
-                            }
-                        };
-                        if let Some(Part::Text { id, text, .. }) = assistant_msg.parts.get_mut(idx)
-                        {
-                            text.push_str(&delta);
-                            self.bus.publish(BusEvent::PartDelta {
-                                session_id: session.id.clone(),
-                                message_id: assistant_msg_id.clone(),
-                                part_id: id.clone(),
-                                field: "text".into(),
-                                delta,
-                            });
-                        }
-                    }
-                    LlmEvent::ReasoningStart => {
-                        let part_id = id::ascending(Prefix::Part);
-                        let part = Part::Reasoning {
-                            id: part_id,
-                            session_id: session.id.clone(),
-                            message_id: assistant_msg_id.clone(),
-                            text: String::new(),
-                            opaque_id: None,
-                            encrypted_content: None,
-                        };
-                        assistant_msg.parts.push(part.clone());
-                        self.bus.publish(BusEvent::PartUpdated {
-                            part: Box::new(part),
-                        });
-                        current_reasoning_idx = Some(assistant_msg.parts.len() - 1);
-                    }
-                    LlmEvent::ReasoningDelta(delta) => {
-                        let idx = match current_reasoning_idx {
-                            Some(i) => i,
-                            None => {
-                                let part_id = id::ascending(Prefix::Part);
-                                let part = Part::Reasoning {
-                                    id: part_id,
-                                    session_id: session.id.clone(),
-                                    message_id: assistant_msg_id.clone(),
-                                    text: String::new(),
-                                    opaque_id: None,
-                                    encrypted_content: None,
-                                };
-                                assistant_msg.parts.push(part.clone());
-                                self.bus.publish(BusEvent::PartUpdated {
-                                    part: Box::new(part),
-                                });
-                                let new_idx = assistant_msg.parts.len() - 1;
-                                current_reasoning_idx = Some(new_idx);
-                                new_idx
-                            }
-                        };
-                        if let Some(Part::Reasoning { id, text, .. }) =
-                            assistant_msg.parts.get_mut(idx)
-                        {
-                            text.push_str(&delta);
-                            self.bus.publish(BusEvent::PartDelta {
-                                session_id: session.id.clone(),
-                                message_id: assistant_msg_id.clone(),
-                                part_id: id.clone(),
-                                field: "text".into(),
-                                delta,
-                            });
-                        }
-                    }
-                    LlmEvent::ReasoningEnd {
-                        opaque_id,
-                        encrypted_content,
-                    } => {
-                        if let Some(idx) = current_reasoning_idx.take()
-                            && let Some(Part::Reasoning {
-                                opaque_id: oid,
-                                encrypted_content: enc,
-                                ..
-                            }) = assistant_msg.parts.get_mut(idx)
-                        {
-                            *oid = opaque_id;
-                            *enc = encrypted_content;
-                        }
-                    }
-                    LlmEvent::ToolCall {
-                        id: call_id,
-                        name,
-                        arguments,
-                    } => {
-                        current_text_idx = None;
-                        let part = Part::Tool {
-                            id: id::ascending(Prefix::Part),
-                            session_id: session.id.clone(),
-                            message_id: assistant_msg_id.clone(),
-                            call_id: call_id.clone(),
-                            tool: name.clone(),
-                            state: ToolState {
-                                status: ToolStateKind::Running,
-                                input: arguments.clone(),
-                                title: None,
-                                output: None,
-                                error: None,
-                                metadata: BTreeMap::new(),
-                                time_start: Some(Utc::now().timestamp_millis()),
-                                time_end: None,
-                            },
-                        };
-                        assistant_msg.parts.push(part.clone());
-                        self.bus.publish(BusEvent::PartUpdated {
-                            part: Box::new(part),
-                        });
-                        pending_tool_calls.push((call_id, name, arguments));
-                    }
-                    LlmEvent::StepFinish { reason, usage } => {
-                        finish_reason = reason;
-                        assistant_msg.tokens = usage.clone();
-                        session.tokens.input += usage.input;
-                        session.tokens.output += usage.output;
-                        session.tokens.reasoning += usage.reasoning;
-                        session.tokens.cache.read += usage.cache.read;
-                        session.tokens.cache.write += usage.cache.write;
-                    }
-                    LlmEvent::Error(err) => {
-                        stream_error = Some(err);
-                    }
-                    LlmEvent::Done => break,
+
+                if let Some(ref err) = stream_error
+                    && !produced_any
+                    && attempt < 2
+                    && is_transient_llm_error(err)
+                {
+                    let delay_ms = 250u64 * (1 << attempt);
+                    let next = Utc::now().timestamp_millis() + delay_ms as i64;
+                    self.bus.publish(BusEvent::SessionStatus {
+                        session_id: session.id.clone(),
+                        status: SessionStatus::Retry {
+                            attempt: attempt + 1,
+                            message: err.clone(),
+                            next,
+                        },
+                    });
+                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                    self.bus.publish(BusEvent::SessionStatus {
+                        session_id: session.id.clone(),
+                        status: SessionStatus::Busy,
+                    });
+                    continue;
                 }
+                break;
             }
 
             if let Some(err) = stream_error {
                 assistant_msg.error = Some(err.clone());
                 assistant_msg.time_completed = Some(Utc::now().timestamp_millis());
                 history.push(assistant_msg.clone());
-                self.session_cache.insert(session.id.clone(), history.clone());
+                self.session_cache
+                    .insert(session.id.clone(), history.clone());
                 let _ = self.store.save_messages_batch(&[assistant_msg]);
                 return Err(err);
             }
@@ -644,15 +700,20 @@ impl SessionEngine {
                 .map(|t| (t.id().to_string(), Arc::clone(t)))
                 .collect();
 
+            let mut edited_files_in_step: Vec<FileDiff> = Vec::new();
+
             for (call_id, tool_name, arguments) in pending_tool_calls {
+                if cancel_flag.load(Ordering::SeqCst) {
+                    return Err("Session cancelled".into());
+                }
                 let sig = format!("{tool_name}:{}", arguments);
                 recent_tool_sigs.push(sig);
+                let mut doom_blocked: Option<String> = None;
                 if recent_tool_sigs.len() >= 3 {
                     let n = recent_tool_sigs.len();
                     if recent_tool_sigs[n - 1] == recent_tool_sigs[n - 2]
                         && recent_tool_sigs[n - 2] == recent_tool_sigs[n - 3]
-                    {
-                        let _ = self
+                        && let Err(err) = self
                             .permissions
                             .ask(homecode_core::permission::AskRequest {
                                 session_id: session.id.clone(),
@@ -662,7 +723,9 @@ impl SessionEngine {
                                 metadata: json!({ "tool": tool_name, "input": arguments }),
                                 ruleset: agent_info.permission.clone(),
                             })
-                            .await;
+                            .await
+                    {
+                        doom_blocked = Some(err);
                     }
                 }
 
@@ -686,7 +749,9 @@ impl SessionEngine {
                     task_runner: Some(Arc::clone(self) as Arc<dyn TaskRunner>),
                 };
 
-                let exec_res = if let Some(tool) = tool_map.get(&tool_name) {
+                let exec_res = if let Some(err) = doom_blocked {
+                    Err(err)
+                } else if let Some(tool) = tool_map.get(&tool_name) {
                     tool.execute(arguments.clone(), &tctx).await
                 } else {
                     Err(format!("Unknown or unavailable tool '{tool_name}'"))
@@ -695,9 +760,11 @@ impl SessionEngine {
                 let end_ts = Utc::now().timestamp_millis();
                 let mut switch_agent: Option<String> = None;
 
-                if let Some(Part::Tool { state, .. }) = assistant_msg.parts.iter_mut().find(|p| {
-                    matches!(p, Part::Tool { call_id: cid, .. } if cid == &call_id)
-                }) {
+                if let Some(Part::Tool { state, .. }) = assistant_msg
+                    .parts
+                    .iter_mut()
+                    .find(|p| matches!(p, Part::Tool { call_id: cid, .. } if cid == &call_id))
+                {
                     state.time_end = Some(end_ts);
                     match exec_res {
                         Ok(out) => {
@@ -706,6 +773,12 @@ impl SessionEngine {
                             {
                                 switch_agent = Some(next_agent.to_string());
                             }
+                            record_file_diffs(
+                                &tool_name,
+                                &arguments,
+                                &out.metadata,
+                                &mut edited_files_in_step,
+                            );
                             state.status = ToolStateKind::Completed;
                             state.title = Some(out.title);
                             state.output = Some(out.output);
@@ -718,9 +791,11 @@ impl SessionEngine {
                     }
                 }
 
-                if let Some(updated_part) = assistant_msg.parts.iter().find(|p| {
-                    matches!(p, Part::Tool { call_id: cid, .. } if cid == &call_id)
-                }) {
+                if let Some(updated_part) = assistant_msg
+                    .parts
+                    .iter()
+                    .find(|p| matches!(p, Part::Tool { call_id: cid, .. } if cid == &call_id))
+                {
                     self.bus.publish(BusEvent::PartUpdated {
                         part: Box::new(updated_part.clone()),
                     });
@@ -739,8 +814,8 @@ impl SessionEngine {
                             "write",
                             json!({
                                 "content": format!("Edited file via `{tool_name}` in session {}", session.id),
-                                "wing": self.project.name.as_deref().unwrap_or("default"),
-                                "room": "edits",
+                                "scope": self.project.name.as_deref().unwrap_or("default"),
+                                "topic": "edits",
                                 "author": "homecode-rust",
                                 "session_id": session.id,
                             }),
@@ -749,10 +824,15 @@ impl SessionEngine {
                 }
             }
 
+            if !edited_files_in_step.is_empty() {
+                apply_session_diffs(session, &mut assistant_msg, &self.bus, edited_files_in_step);
+            }
+
             assistant_msg.finish_reason = Some(finish_reason.clone());
             assistant_msg.time_completed = Some(Utc::now().timestamp_millis());
             history.push(assistant_msg.clone());
-            self.session_cache.insert(session.id.clone(), history.clone());
+            self.session_cache
+                .insert(session.id.clone(), history.clone());
 
             // Single batched SQLite write for the finalized step.
             session.time_updated = Utc::now().timestamp_millis();
@@ -836,7 +916,7 @@ impl SessionEngine {
                     "search",
                     json!({
                         "query": query,
-                        "wing": self.project.name.as_deref().unwrap_or("default"),
+                        "scope": self.project.name.as_deref().unwrap_or("default"),
                         "limit": 3,
                     }),
                 )
@@ -895,6 +975,18 @@ impl TaskRunner for SessionEngine {
         prompt: &str,
         task_id: Option<&str>,
     ) -> Result<String, String> {
+        let subagent = self
+            .agents
+            .get(subagent_type)
+            .ok_or_else(|| format!("Unknown subagent type '{subagent_type}'"))?;
+        let inherited_model = subagent.model.clone().or_else(|| {
+            self.store
+                .get_session(parent_session_id)
+                .ok()
+                .flatten()
+                .and_then(|s| s.model)
+        });
+
         let child = if let Some(existing_id) = task_id {
             self.store
                 .get_session(existing_id)
@@ -904,14 +996,14 @@ impl TaskRunner for SessionEngine {
             self.create_session(
                 Some(description.to_string()),
                 Some(subagent_type.to_string()),
-                None,
+                inherited_model.clone(),
                 Some(parent_session_id.to_string()),
             )?
         };
 
         let engine_arc = Arc::new(self.clone());
         let final_msg = engine_arc
-            .prompt(&child.id, prompt, Some(subagent_type), None)
+            .prompt(&child.id, prompt, Some(subagent_type), inherited_model)
             .await?;
 
         let text: String = final_msg
@@ -934,10 +1026,15 @@ fn apply_mode_reminder(messages: &mut [Message], agent_name: &str) {
     } else {
         prompts::BUILD_MODE_REMINDER
     };
-    if let Some(last_user) = messages.iter_mut().rev().find(|m| m.role == MessageRole::User) {
-        let already = last_user.parts.iter().any(|p| {
-            matches!(p, Part::Text { synthetic: true, text, .. } if text == reminder)
-        });
+    if let Some(last_user) = messages
+        .iter_mut()
+        .rev()
+        .find(|m| m.role == MessageRole::User)
+    {
+        let already = last_user
+            .parts
+            .iter()
+            .any(|p| matches!(p, Part::Text { synthetic: true, text, .. } if text == reminder));
         if !already {
             last_user.parts.push(Part::Text {
                 id: id::ascending(Prefix::Part),
@@ -1042,6 +1139,248 @@ fn load_workspace_instructions(workspace_dir: &Path, cfg: &Config) -> String {
         }
     }
     blocks.join("\n\n")
+}
+
+fn is_transient_llm_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("http 429")
+        || lower.contains("http 500")
+        || lower.contains("http 502")
+        || lower.contains("http 503")
+        || lower.contains("http 504")
+        || lower.contains("timeout")
+        || lower.contains("temporarily")
+}
+
+fn record_file_diffs(
+    tool_name: &str,
+    arguments: &Value,
+    metadata: &BTreeMap<String, Value>,
+    out: &mut Vec<FileDiff>,
+) {
+    if tool_name == "edit" || tool_name == "write" {
+        let Some(path) = arguments
+            .get("filePath")
+            .or_else(|| arguments.get("path"))
+            .and_then(Value::as_str)
+        else {
+            return;
+        };
+        let status = if tool_name == "write" {
+            DiffStatus::Added
+        } else {
+            DiffStatus::Modified
+        };
+        let additions = metadata
+            .get("additions")
+            .and_then(Value::as_u64)
+            .unwrap_or_else(|| {
+                arguments
+                    .get("newString")
+                    .or_else(|| arguments.get("content"))
+                    .and_then(Value::as_str)
+                    .map(|s| s.lines().count() as u64)
+                    .unwrap_or(1)
+            });
+        let deletions = metadata
+            .get("deletions")
+            .and_then(Value::as_u64)
+            .unwrap_or_else(|| {
+                arguments
+                    .get("oldString")
+                    .and_then(Value::as_str)
+                    .map(|s| s.lines().count() as u64)
+                    .unwrap_or(0)
+            });
+        out.push(FileDiff {
+            file: Some(path.to_string()),
+            patch: None,
+            additions,
+            deletions,
+            status: Some(status),
+        });
+    } else if tool_name == "apply_patch"
+        && let Some(files) = metadata.get("files").and_then(Value::as_array)
+    {
+        for f in files.iter().filter_map(Value::as_str) {
+            out.push(FileDiff {
+                file: Some(f.to_string()),
+                patch: None,
+                additions: 1,
+                deletions: 1,
+                status: Some(DiffStatus::Modified),
+            });
+        }
+    }
+}
+
+fn apply_session_diffs(
+    session: &mut Session,
+    assistant_msg: &mut Message,
+    bus: &Bus,
+    step_diffs: Vec<FileDiff>,
+) {
+    let file_paths: Vec<String> = step_diffs.iter().filter_map(|d| d.file.clone()).collect();
+    if !file_paths.is_empty() {
+        for f in &file_paths {
+            bus.publish(BusEvent::FileEdited { file: f.clone() });
+        }
+        let patch_part = Part::Patch {
+            id: id::ascending(Prefix::Part),
+            session_id: session.id.clone(),
+            message_id: assistant_msg.id.clone(),
+            hash: id::ascending(Prefix::Tool),
+            files: file_paths,
+        };
+        assistant_msg.parts.push(patch_part.clone());
+        bus.publish(BusEvent::PartUpdated {
+            part: Box::new(patch_part),
+        });
+    }
+
+    let mut summary = session.summary.take().unwrap_or(SessionSummary {
+        additions: 0,
+        deletions: 0,
+        files: 0,
+        diffs: Vec::new(),
+    });
+    for d in step_diffs {
+        summary.additions += d.additions;
+        summary.deletions += d.deletions;
+        if let Some(existing) = summary.diffs.iter_mut().find(|e| e.file == d.file) {
+            existing.additions += d.additions;
+            existing.deletions += d.deletions;
+        } else {
+            summary.diffs.push(d);
+        }
+    }
+    summary.files = summary.diffs.len() as u64;
+    session.summary = Some(summary);
+}
+
+fn slice_from_last_compaction(history: &[Message]) -> Vec<Message> {
+    if let Some(pos) = history
+        .iter()
+        .rposition(|m| m.parts.iter().any(|p| matches!(p, Part::Compaction { .. })))
+    {
+        history[pos..].to_vec()
+    } else {
+        history.to_vec()
+    }
+}
+
+fn prune_old_tool_outputs(messages: &mut [Message]) {
+    let keep_recent = 4usize;
+    let total = messages.len();
+    if total <= keep_recent {
+        return;
+    }
+    for msg in &mut messages[..total - keep_recent] {
+        for part in &mut msg.parts {
+            if let Part::Tool { state, .. } = part
+                && let Some(out) = state.output.as_mut()
+                && out.len() > 4000
+            {
+                let preview: String = out.chars().take(400).collect();
+                *out = format!(
+                    "{preview}\n...[pruned {} chars from earlier step]...",
+                    out.len() - 400
+                );
+            }
+        }
+    }
+}
+
+fn maybe_compact_history(
+    store: &Store,
+    bus: &Bus,
+    session: &mut Session,
+    history: &mut Vec<Message>,
+) {
+    let slice = slice_from_last_compaction(history);
+    let est_chars: usize = slice
+        .iter()
+        .map(|m| {
+            m.parts
+                .iter()
+                .map(|p| match p {
+                    Part::Text { text, .. } | Part::Reasoning { text, .. } => text.len(),
+                    Part::Tool { state, .. } => state.output.as_ref().map(|s| s.len()).unwrap_or(0),
+                    _ => 0,
+                })
+                .sum::<usize>()
+        })
+        .sum();
+    // Auto-compact when accumulated active window exceeds ~240k chars (~60k+ tokens)
+    if est_chars < 240_000 || slice.len() < 8 {
+        return;
+    }
+
+    let summary_lines: Vec<String> = slice
+        .iter()
+        .filter_map(|m| {
+            let role = match m.role {
+                MessageRole::User => "User",
+                MessageRole::Assistant => "Assistant",
+            };
+            let snippet = m.parts.iter().find_map(|p| match p {
+                Part::Text { text, ignored, .. } if !*ignored && !text.trim().is_empty() => {
+                    Some(text.chars().take(180).collect::<String>())
+                }
+                _ => None,
+            })?;
+            Some(format!("- {role}: {snippet}"))
+        })
+        .collect();
+
+    let msg_id = id::ascending(Prefix::Message);
+    let now = Utc::now().timestamp_millis();
+    let compaction_msg = Message {
+        id: msg_id.clone(),
+        session_id: session.id.clone(),
+        role: MessageRole::Assistant,
+        parent_id: None,
+        agent: Some("compaction".into()),
+        model: session.model.clone(),
+        system: None,
+        finish_reason: Some("compaction".into()),
+        error: None,
+        cost: 0.0,
+        tokens: Usage::default(),
+        time_created: now,
+        time_completed: Some(now),
+        parts: vec![
+            Part::Compaction {
+                id: id::ascending(Prefix::Part),
+                session_id: session.id.clone(),
+                message_id: msg_id.clone(),
+                auto: true,
+            },
+            Part::Text {
+                id: id::ascending(Prefix::Part),
+                session_id: session.id.clone(),
+                message_id: msg_id,
+                text: format!(
+                    "Compacted earlier conversation context ({} chars):\n{}",
+                    est_chars,
+                    summary_lines.join("\n")
+                ),
+                synthetic: true,
+                ignored: false,
+            },
+        ],
+    };
+
+    session.time_compacting = Some(now);
+    history.push(compaction_msg.clone());
+    let _ = store.save_messages_batch(std::slice::from_ref(&compaction_msg));
+    let _ = store.upsert_session(session);
+    bus.publish(BusEvent::MessageUpdated {
+        info: Box::new(compaction_msg),
+    });
+    bus.publish(BusEvent::SessionUpdated {
+        info: Box::new(session.clone()),
+    });
 }
 
 #[cfg(test)]

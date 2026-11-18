@@ -56,7 +56,7 @@ struct ChatFunctionDelta {
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
-    arguments: Option<String>,
+    arguments: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -92,7 +92,9 @@ pub async fn stream(
     let ep = &req.endpoint;
     let use_atem = atem::is_atem_model(&ep.provider_id, &ep.model_id, &ep.tool_format);
 
-    let _slot_guard = if let Some(llama) = &ep.llama_server {
+    let _slot_guard = if req.slot_id.is_none()
+        && let Some(llama) = &ep.llama_server
+    {
         let key = format!("{}:{}", ep.provider_id, ep.base_url);
         Some(
             slots
@@ -102,6 +104,9 @@ pub async fn stream(
     } else {
         None
     };
+    let effective_slot_id = req
+        .slot_id
+        .or_else(|| _slot_guard.as_ref().map(|g| g.slot_id));
 
     let mut system_blocks = req.system_blocks.clone();
     if use_atem && !req.tools.is_empty() {
@@ -130,10 +135,7 @@ pub async fn stream(
     body.insert("model".into(), Value::String(ep.model_id.clone()));
     body.insert("messages".into(), Value::Array(wire_messages));
     body.insert("stream".into(), Value::Bool(true));
-    body.insert(
-        "stream_options".into(),
-        json!({ "include_usage": true }),
-    );
+    body.insert("stream_options".into(), json!({ "include_usage": true }));
 
     if !use_atem && !req.tools.is_empty() {
         body.insert("tools".into(), Value::Array(lower_tools(&req.tools)));
@@ -163,9 +165,11 @@ pub async fn stream(
         body.insert("prompt_cache_key".into(), json!(cache_key));
     }
 
-    if let (Some(llama), Some(guard)) = (&ep.llama_server, &_slot_guard) {
-        body.insert("cache_prompt".into(), json!(llama.cache_prompt));
-        body.insert("id_slot".into(), json!(guard.slot_id));
+    if let (Some(llama), Some(slot_id)) = (&ep.llama_server, effective_slot_id) {
+        if llama.cache_prompt {
+            body.insert("cache_prompt".into(), json!(true));
+        }
+        body.insert("id_slot".into(), json!(slot_id));
     }
 
     let url = format!("{}/chat/completions", ep.base_url.trim_end_matches('/'));
@@ -289,7 +293,14 @@ pub async fn stream(
                         entry.1.push_str(&name);
                     }
                     if let Some(args) = func.arguments {
-                        entry.2.push_str(&args);
+                        match args {
+                            Value::String(s) => entry.2.push_str(&s),
+                            other => {
+                                if let Ok(s) = serde_json::to_string(&other) {
+                                    entry.2.push_str(&s);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -318,8 +329,11 @@ pub async fn stream(
         if name.is_empty() {
             continue;
         }
-        let arguments = serde_json::from_str::<Value>(&args_raw)
-            .unwrap_or(Value::String(args_raw));
+        let arguments = if args_raw.trim().is_empty() {
+            json!({})
+        } else {
+            serde_json::from_str::<Value>(&args_raw).unwrap_or(Value::String(args_raw))
+        };
         let call_id = if id.is_empty() {
             homecode_core::id::ascending(homecode_core::id::Prefix::Tool)
         } else {
@@ -367,7 +381,11 @@ fn lower_tools(tools: &[ToolSpec]) -> Vec<Value> {
         .collect()
 }
 
-pub fn lower_messages(system_blocks: &[String], messages: &[Message], use_atem: bool) -> Vec<Value> {
+pub fn lower_messages(
+    system_blocks: &[String],
+    messages: &[Message],
+    use_atem: bool,
+) -> Vec<Value> {
     let mut out = Vec::new();
     let combined_system = system_blocks
         .iter()
@@ -399,6 +417,7 @@ pub fn lower_messages(system_blocks: &[String], messages: &[Message], use_atem: 
                 let mut text_buf = String::new();
                 let mut reasoning_buf = String::new();
                 let mut tool_calls = Vec::new();
+                let mut atem_calls = Vec::new();
                 let mut tool_results = Vec::new();
 
                 for part in &msg.parts {
@@ -415,7 +434,9 @@ pub fn lower_messages(system_blocks: &[String], messages: &[Message], use_atem: 
                             state,
                             ..
                         } => {
-                            if !use_atem {
+                            if use_atem {
+                                atem_calls.push((tool.clone(), state.input.clone()));
+                            } else {
                                 let args_str = serde_json::to_string(&state.input)
                                     .unwrap_or_else(|_| "{}".to_string());
                                 tool_calls.push(json!({
@@ -433,7 +454,11 @@ pub fn lower_messages(system_blocks: &[String], messages: &[Message], use_atem: 
                                     .as_deref()
                                     .or(state.error.as_deref())
                                     .unwrap_or("");
-                                tool_results.push((call_id.clone(), tool.clone(), content.to_string()));
+                                tool_results.push((
+                                    call_id.clone(),
+                                    tool.clone(),
+                                    content.to_string(),
+                                ));
                             }
                         }
                         _ => {}
@@ -451,6 +476,9 @@ pub fn lower_messages(system_blocks: &[String], messages: &[Message], use_atem: 
                         raw_assistant.push_str(&format!(
                             "<|start|>assistant to=user<|message|>{text_buf}<|eot|>"
                         ));
+                    }
+                    if !atem_calls.is_empty() {
+                        raw_assistant.push_str(&atem::serialize_tool_calls(&atem_calls));
                     }
                     if !raw_assistant.is_empty() {
                         out.push(json!({ "role": "assistant", "content": raw_assistant }));

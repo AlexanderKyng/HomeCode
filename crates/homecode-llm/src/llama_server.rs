@@ -94,9 +94,13 @@ impl SlotManager {
 
                 if state.active_subagents.len() < max_concurrent_subagents {
                     let slot_id = if total_slots > 1 {
-                        let candidate = state.next_subagent_slot;
-                        state.next_subagent_slot =
-                            (state.next_subagent_slot % (total_slots - 1)) + 1;
+                        let candidate = (0..(total_slots - 1))
+                            .map(|offset| {
+                                ((state.next_subagent_slot - 1 + offset) % (total_slots - 1)) + 1
+                            })
+                            .find(|cand| !state.leases.values().any(|used| used == cand))
+                            .unwrap_or(state.next_subagent_slot);
+                        state.next_subagent_slot = (candidate % (total_slots - 1)) + 1;
                         candidate
                     } else {
                         0
@@ -139,10 +143,17 @@ impl SlotManager {
         if state.leases.is_empty() && state.waiters.is_empty() {
             map.remove(endpoint);
         }
+        if let Ok(mut hashes) = self.prefix_hashes.lock() {
+            hashes.remove(session_id);
+        }
     }
 
     /// Verifies in O(N_new) time that the serialized prefix hashes of prior messages did not drift.
-    pub fn check_prefix_stability(&self, session_id: &str, item_hashes: &[String]) -> Result<(), LlmError> {
+    pub fn check_prefix_stability(
+        &self,
+        session_id: &str,
+        item_hashes: &[String],
+    ) -> Result<(), LlmError> {
         let mut map = self
             .prefix_hashes
             .lock()
@@ -154,7 +165,7 @@ impl SlotManager {
                 "strict KV-cache violation: serialized prompt prefix mutated between turns".into(),
             ));
         }
-        if item_hashes.len() > prev.len() {
+        if item_hashes.len() >= prev.len() {
             *prev = item_hashes.to_vec();
         }
         Ok(())

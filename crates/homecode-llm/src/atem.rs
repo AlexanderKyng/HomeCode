@@ -4,7 +4,7 @@ use homecode_core::config::ToolFormat;
 use homecode_core::id::{self, Prefix};
 use once_cell::sync::Lazy;
 use regex::Regex;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::types::{LlmEvent, ToolSpec};
 
@@ -79,6 +79,30 @@ pub fn serialize_tool_observation(tool_name: &str, output: &str) -> String {
     )
 }
 
+pub fn serialize_tool_calls(calls: &[(String, Value)]) -> String {
+    if calls.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("<atem:function_calls>\n");
+    for (name, args) in calls {
+        out.push_str(&format!("<atem:invoke name=\"{name}\">\n"));
+        if let Value::Object(map) = args {
+            for (k, v) in map {
+                let rendered = match v {
+                    Value::String(s) => s.clone(),
+                    other => serde_json::to_string(other).unwrap_or_default(),
+                };
+                out.push_str(&format!(
+                    "<atem:parameter name=\"{k}\">{rendered}</atem:parameter>\n"
+                ));
+            }
+        }
+        out.push_str("</atem:invoke>\n");
+    }
+    out.push_str("</atem:function_calls>");
+    out
+}
+
 /// Incremental streaming ATEM parser that emits visible text immediately when safe,
 /// routes `<|start|>assistant to=self<|message|>` to ReasoningDelta, and extracts
 /// `<atem:function_calls>` blocks into live ToolCall events before StepFinish.
@@ -126,7 +150,10 @@ impl AtemStreamParser {
                             }
                         }
 
-                        if self.buffer.starts_with("<|start|>assistant to=self<|message|>") {
+                        if self
+                            .buffer
+                            .starts_with("<|start|>assistant to=self<|message|>")
+                        {
                             self.buffer
                                 .drain(..("<|start|>assistant to=self<|message|>".len()));
                             self.mode = StreamMode::Reasoning;
@@ -136,15 +163,51 @@ impl AtemStreamParser {
                             }
                             continue;
                         }
-                        if self.buffer.starts_with("<|start|>assistant to=user<|message|>") {
+                        if self
+                            .buffer
+                            .starts_with("<|start|>assistant to=user<|message|>")
+                        {
                             self.buffer
                                 .drain(..("<|start|>assistant to=user<|message|>".len()));
                             continue;
                         }
                         if self.buffer.starts_with("<|start|>assistant<|message|>") {
-                            self.buffer
-                                .drain(..("<|start|>assistant<|message|>".len()));
+                            self.buffer.drain(..("<|start|>assistant<|message|>".len()));
                             continue;
+                        }
+                        if self.buffer.starts_with("<|start|>assistant to=")
+                            && let Some(msg_idx) = self.buffer.find("<|message|>")
+                        {
+                            let target = self.buffer["<|start|>assistant to=".len()..msg_idx]
+                                .trim()
+                                .to_string();
+                            if !target.is_empty() && target != "self" && target != "user" {
+                                let after_msg = msg_idx + "<|message|>".len();
+                                if let Some(end_rel) = self.buffer[after_msg..]
+                                    .find("<|eom|>")
+                                    .or_else(|| self.buffer[after_msg..].find("<|eot|>"))
+                                {
+                                    let raw_json = self.buffer[after_msg..after_msg + end_rel]
+                                        .trim()
+                                        .to_string();
+                                    self.buffer.drain(..after_msg + end_rel + 7);
+                                    let arguments = if raw_json.is_empty() {
+                                        json!({})
+                                    } else {
+                                        serde_json::from_str::<Value>(&raw_json)
+                                            .unwrap_or(Value::String(raw_json))
+                                    };
+                                    events.push(LlmEvent::ToolCall {
+                                        id: id::ascending(Prefix::Tool),
+                                        name: target,
+                                        arguments,
+                                    });
+                                    continue;
+                                }
+                                if !eof {
+                                    break;
+                                }
+                            }
                         }
                         if self.buffer.starts_with("<atem:function_calls>")
                             || self.buffer.starts_with("[atem:function_calls]")
@@ -251,10 +314,8 @@ impl AtemStreamParser {
                         });
 
                     if let Some((end_idx, close_len)) = close_info {
-                        let full_block = self
-                            .buffer
-                            .drain(..end_idx + close_len)
-                            .collect::<String>();
+                        let full_block =
+                            self.buffer.drain(..end_idx + close_len).collect::<String>();
                         events.extend(parse_tool_blocks(&full_block));
                         self.mode = StreamMode::Visible;
                         continue;
@@ -365,11 +426,14 @@ fn decode_param_value(raw: &str) -> Value {
     {
         return parsed;
     }
-    if !trimmed.is_empty()
-        && trimmed.chars().all(|c| c.is_ascii_digit() || c == '-')
-        && let Ok(n) = trimmed.parse::<i64>()
-    {
+    if let Ok(n) = trimmed.parse::<i64>() {
         return Value::Number(n.into());
+    }
+    if let Ok(f) = trimmed.parse::<f64>()
+        && f.is_finite()
+        && let Some(num) = serde_json::Number::from_f64(f)
+    {
+        return Value::Number(num);
     }
     Value::String(raw.to_string())
 }

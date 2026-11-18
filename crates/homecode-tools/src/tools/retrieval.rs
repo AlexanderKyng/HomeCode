@@ -160,7 +160,8 @@ impl Tool for WebSearchTool {
     }
 
     fn description(&self) -> String {
-        "Search the web using local SearXNG (default) + GitHub/StackExchange federated RRF ranking.".to_string()
+        "Search the web using local SearXNG (default) + GitHub/StackExchange federated RRF ranking."
+            .to_string()
     }
 
     fn parameters_schema(&self) -> Value {
@@ -290,10 +291,7 @@ async fn federated_search(http: &Client, query: &str, limit: usize) -> Vec<Searc
                         existing.snippet = item.snippet.clone();
                     }
                 })
-                .or_insert(SearchHit {
-                    score: rrf,
-                    ..item
-                });
+                .or_insert(SearchHit { score: rrf, ..item });
         }
     }
 
@@ -520,13 +518,19 @@ fn highlight_passages(text: &str, query: &str, top_k: usize) -> String {
         return text.to_string();
     }
 
-    let chunks: Vec<&str> = text.split("\n\n").filter(|c| !c.trim().is_empty()).collect();
+    let chunks: Vec<&str> = text
+        .split("\n\n")
+        .filter(|c| !c.trim().is_empty())
+        .collect();
     let mut scored: Vec<(usize, f64)> = chunks
         .iter()
         .enumerate()
         .map(|(idx, chunk)| {
             let lower = chunk.to_ascii_lowercase();
-            let hits: usize = terms.iter().map(|t| lower.matches(t.as_str()).count()).sum();
+            let hits: usize = terms
+                .iter()
+                .map(|t| lower.matches(t.as_str()).count())
+                .sum();
             let score = hits as f64 / ((chunk.len() as f64 / 200.0) + 1.0);
             (idx, score)
         })
@@ -537,10 +541,7 @@ fn highlight_passages(text: &str, query: &str, top_k: usize) -> String {
         return text.chars().take(4000).collect();
     }
 
-    scored.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     let mut chosen: Vec<usize> = scored.into_iter().take(top_k).map(|(i, _)| i).collect();
     chosen.sort_unstable();
 

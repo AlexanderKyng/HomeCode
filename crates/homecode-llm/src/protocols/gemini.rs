@@ -30,10 +30,16 @@ pub async fn stream(http: &Client, req: &LlmRequest, tx: EventSender) -> Result<
         );
     }
 
-    body.insert("contents".into(), Value::Array(lower_contents(&req.messages)));
+    body.insert(
+        "contents".into(),
+        Value::Array(lower_contents(&req.messages)),
+    );
 
     if !req.tools.is_empty() {
-        body.insert("tools".into(), json!([{ "functionDeclarations": lower_tools(&req.tools) }]));
+        body.insert(
+            "tools".into(),
+            json!([{ "functionDeclarations": lower_tools(&req.tools) }]),
+        );
         let mode = match req.tool_choice {
             ToolChoice::Auto => "AUTO",
             ToolChoice::Required => "ANY",
@@ -120,7 +126,10 @@ pub async fn stream(http: &Client, req: &LlmRequest, tx: EventSender) -> Result<
         }
 
         if let Some(candidate) = val.get("candidates").and_then(|c| c.get(0)) {
-            if let Some(parts) = candidate.pointer("/content/parts").and_then(Value::as_array) {
+            if let Some(parts) = candidate
+                .pointer("/content/parts")
+                .and_then(Value::as_array)
+            {
                 for part in parts {
                     let is_thought = part.get("thought").and_then(Value::as_bool) == Some(true);
                     if let Some(text) = part.get("text").and_then(Value::as_str)

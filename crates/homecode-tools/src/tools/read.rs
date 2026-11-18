@@ -94,9 +94,7 @@ impl Tool for ReadTool {
                 .map_err(|e| format!("Failed to read media '{}': {e}", target.display()))?;
             let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
             let url = format!("data:{mime};base64,{b64}");
-            let name = target
-                .file_name()
-                .map(|s| s.to_string_lossy().to_string());
+            let name = target.file_name().map(|s| s.to_string_lossy().to_string());
             return Ok(ToolOutput {
                 title: target.display().to_string(),
                 output: format!("Read media file ({mime}, {} bytes).", bytes.len()),
@@ -109,8 +107,8 @@ impl Tool for ReadTool {
             });
         }
 
-        let raw_bytes = fs::read(&target)
-            .map_err(|e| format!("Failed to read '{}': {e}", target.display()))?;
+        let raw_bytes =
+            fs::read(&target).map_err(|e| format!("Failed to read '{}': {e}", target.display()))?;
         if raw_bytes.iter().take(8192).any(|&b| b == 0) {
             return Err(format!("Cannot read binary file '{}'", target.display()));
         }
@@ -153,7 +151,8 @@ impl Tool for ReadTool {
 
 fn read_directory(dir: &Path, offset: usize, limit: usize) -> Result<ToolOutput, String> {
     let mut entries = Vec::new();
-    let rd = fs::read_dir(dir).map_err(|e| format!("Failed to read dir '{}': {e}", dir.display()))?;
+    let rd =
+        fs::read_dir(dir).map_err(|e| format!("Failed to read dir '{}': {e}", dir.display()))?;
     for entry in rd.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         let suffix = if entry.path().is_dir() { "/" } else { "" };

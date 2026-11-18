@@ -146,8 +146,8 @@ impl ToolContext {
     }
 
     pub fn assert_in_workspace(&self, target: &PathBuf) -> Result<(), String> {
-        let canon_root = std::fs::canonicalize(&self.worktree)
-            .unwrap_or_else(|_| self.worktree.clone());
+        let canon_root =
+            std::fs::canonicalize(&self.worktree).unwrap_or_else(|_| self.worktree.clone());
         let canon_target = std::fs::canonicalize(target).unwrap_or_else(|_| target.clone());
         if !canon_target.starts_with(&canon_root) {
             return Err(format!(

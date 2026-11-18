@@ -90,9 +90,7 @@ impl Tool for RepoCloneTool {
             if let Some(b) = &params.branch {
                 cmd.args(["--branch", b]);
             }
-            cmd.arg(&url)
-                .arg(&dest)
-                .stdin(Stdio::null());
+            cmd.arg(&url).arg(&dest).stdin(Stdio::null());
             let out = cmd.output().await.map_err(|e| e.to_string())?;
             if !out.status.success() {
                 return Err(String::from_utf8_lossy(&out.stderr).into_owned());

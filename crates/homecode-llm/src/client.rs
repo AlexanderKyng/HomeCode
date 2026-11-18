@@ -81,7 +81,10 @@ impl LlmClient {
 
         let llama_server = pcfg.and_then(|p| p.llama_server.clone()).or_else(|| {
             if matches!(protocol, ProtocolKind::LocalOpenaiChat)
-                && (provider_id.contains("llama") || base_url.contains("127.0.0.1") || base_url.contains("localhost"))
+                && !base_url.contains(":11434")
+                && (provider_id.contains("llama")
+                    || base_url.contains("127.0.0.1")
+                    || base_url.contains("localhost"))
             {
                 Some(Default::default())
             } else {
