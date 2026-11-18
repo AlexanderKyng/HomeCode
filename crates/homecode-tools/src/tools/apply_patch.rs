@@ -195,6 +195,7 @@ impl Tool for ApplyPatchTool {
 
         let mut metadata = BTreeMap::new();
         metadata.insert("diff".into(), json!(combined_diff));
+        metadata.insert("files".into(), json!(affected_paths));
 
         Ok(ToolOutput {
             title: "apply_patch".into(),

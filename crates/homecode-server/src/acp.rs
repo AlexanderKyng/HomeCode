@@ -187,6 +187,8 @@ where
             });
 
             // Drive prompt concurrently so `session/cancel` or `session/permission_reply` on stdin won't deadlock.
+            line.clear();
+            let mut stdin_eof = false;
             let result = loop {
                 tokio::select! {
                     res = &mut prompt_fut => {
@@ -216,9 +218,10 @@ where
                             Err(e) => Err(e),
                         };
                     }
-                    read_res = reader.read_line(&mut line) => {
+                    read_res = reader.read_line(&mut line), if !stdin_eof => {
                         match read_res {
                             Ok(0) => {
+                                stdin_eof = true;
                                 engine.cancel(&sid);
                             }
                             Ok(_) => {
@@ -244,13 +247,14 @@ where
                                 line.clear();
                             }
                             Err(_) => {
+                                stdin_eof = true;
                                 engine.cancel(&sid);
                             }
                         }
                     }
                 }
             };
-            event_pump.abort();
+            let _ = tokio::time::timeout(std::time::Duration::from_millis(100), event_pump).await;
             send_rpc_response(&out_tx, id, result);
             continue;
         }

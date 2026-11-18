@@ -1,0 +1,295 @@
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use homecode_core::agent::AgentRegistry;
+use homecode_core::bus::Bus;
+use homecode_core::config::{CompanionConfig, Config};
+use homecode_core::paths::AppPaths;
+use homecode_core::permission::PermissionBroker;
+use homecode_core::skill::SkillRegistry;
+use homecode_storage::Store;
+use homecode_tools::tools::grep::GrepTool;
+use homecode_tools::tools::memory::MemoryTool;
+use homecode_tools::{Companions, QuestionBroker, Tool, ToolContext};
+use serde_json::{Value, json};
+use tempfile::tempdir;
+
+fn make_ctx(dir: &std::path::Path, companions: Companions) -> ToolContext {
+    let paths = AppPaths {
+        data: dir.join("data"),
+        config: dir.join("cfg"),
+        cache: dir.join("cache"),
+        state: dir.join("state"),
+        log: dir.join("log"),
+        repos: dir.join("repos"),
+    };
+    let _ = fs::create_dir_all(&paths.data);
+    let bus = Bus::new(64);
+    let cfg = Config::default();
+    ToolContext {
+        session_id: "ses_contract_test".into(),
+        message_id: "msg_contract_test".into(),
+        call_id: "call_contract_1".into(),
+        agent: "build".into(),
+        workspace_dir: dir.to_path_buf(),
+        worktree: dir.to_path_buf(),
+        paths,
+        config: Arc::new(cfg.clone()),
+        agents: Arc::new(AgentRegistry::build(&cfg, dir, &[])),
+        skills: Arc::new(SkillRegistry::default()),
+        ruleset: Vec::new(),
+        permissions: PermissionBroker::new(bus.clone(), true),
+        questions: QuestionBroker::new(bus.clone()),
+        bus,
+        store: Store::open_in_memory().expect("in-memory sqlite"),
+        companions,
+        task_runner: None,
+    }
+}
+
+#[tokio::test]
+async fn homemem_real_binary_daemon_and_cli_contract() {
+    let candidates = [
+        "/mnt/Core/Projects/homemem/target/release/homemem",
+        "/mnt/Core/Projects/HomeCode/packages/homecode/dist/homecode-linux-x64/bin/homemem",
+    ];
+    let Some(bin_path) = candidates.iter().map(PathBuf::from).find(|p| p.is_file()) else {
+        eprintln!("skipping homemem live binary contract test: binary not present on disk");
+        return;
+    };
+
+    let tmp = tempdir().expect("tempdir");
+    let private_dir = tmp.path().join("homemem_private");
+    fs::create_dir_all(&private_dir).expect("private dir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&private_dir, fs::Permissions::from_mode(0o700)).expect("chmod 0700");
+    }
+    let db_path = private_dir.join("homemem-contract.sqlite3");
+    let sock_path = private_dir.join("homemem-contract.sock");
+
+    let hm_cfg = CompanionConfig {
+        enabled: Some(true),
+        command: vec![bin_path.display().to_string()],
+        database: Some(db_path.display().to_string()),
+        socket: Some(sock_path.display().to_string()),
+        automatic: Some(false),
+        token_budget: None,
+    };
+
+    let companions = Companions::detect(Some(&hm_cfg), None, tmp.path());
+    assert!(companions.homemem.is_available());
+    let ctx = make_ctx(tmp.path(), companions.clone());
+    let mem_tool = MemoryTool;
+
+    // 1. write via Unix socket daemon (auto-spawns `homemem serve`, verifies handshake + `scope`/`topic`)
+    let write_out = mem_tool
+        .execute(
+            json!({
+                "subtool": "write",
+                "scope": "contract-suite",
+                "topic": "ipc-check",
+                "content": "Contract verification marker token: HOMEMEM_UNIX_OK_42"
+            }),
+            &ctx,
+        )
+        .await
+        .expect("homemem write should succeed over Unix socket");
+    let write_json: Value = serde_json::from_str(&write_out.output).expect("valid JSON");
+    assert_eq!(write_json["stored"], json!(true));
+    assert!(
+        sock_path.exists(),
+        "Unix daemon socket should have been created cleanly"
+    );
+
+    // 2. search scoped cleanly
+    let search_out = mem_tool
+        .execute(
+            json!({
+                "subtool": "search",
+                "scope": "contract-suite",
+                "query": "HOMEMEM_UNIX_OK_42",
+                "limit": 5
+            }),
+            &ctx,
+        )
+        .await
+        .expect("homemem search");
+    let search_json: Value = serde_json::from_str(&search_out.output).expect("valid JSON");
+    assert!(
+        search_json["results"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty()),
+        "search must find the freshly written scoped observation: {search_json}"
+    );
+
+    // 3. policy_check forwards `command`, `tool_name`, `context`, and `scope`
+    let policy_out = mem_tool
+        .execute(
+            json!({
+                "subtool": "policy_check",
+                "scope": "contract-suite",
+                "tool_name": "bash",
+                "command": "cargo test --workspace",
+                "context": "contract check"
+            }),
+            &ctx,
+        )
+        .await
+        .expect("policy_check");
+    let policy_json: Value = serde_json::from_str(&policy_out.output).expect("valid JSON");
+    assert!(policy_json.get("policies").is_some());
+
+    // 4. status
+    let status_out = mem_tool
+        .execute(json!({ "subtool": "status" }), &ctx)
+        .await
+        .expect("status");
+    let status_json: Value = serde_json::from_str(&status_out.output).expect("valid JSON");
+    assert!(status_json.get("status").is_some());
+
+    // 5. Domain error (`write` with missing content) MUST surface directly from daemon without silent retry
+    let domain_err = companions
+        .homemem
+        .request("write", json!({ "scope": "contract-suite" }))
+        .await;
+    assert!(
+        domain_err.is_err(),
+        "daemon RPC domain errors must propagate directly"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn homegrep_mcp_stdio_contract_and_disabled_fallback() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempdir().expect("tempdir");
+    fs::write(
+        tmp.path().join("alpha.rs"),
+        "pub fn compute_widget() -> i32 { 7 }\n",
+    )
+    .unwrap();
+
+    // Create an executable script named `homegrep-mcp` simulating exact `HomeGrep` MCP stdio server
+    let mock_bin = tmp.path().join("homegrep-mcp");
+    let call_log = tmp.path().join("mcp-calls.log");
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, sys
+
+log_path = {log_path:?}
+argv = sys.argv[1:]
+with open(log_path, "a") as f:
+    f.write("ARGV:" + " ".join(argv) + "\n")
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    with open(log_path, "a") as f:
+        f.write("METHOD:" + str(method) + "\n")
+    if req_id is None:
+        continue
+    if method == "initialize":
+        resp = {{"jsonrpc": "2.0", "id": req_id, "result": {{"protocolVersion": "2024-11-05", "capabilities": {{"tools": {{}}}}, "serverInfo": {{"name": "homegrep-mcp", "version": "0.1.0"}}}}}}
+    elif method == "tools/call":
+        params = msg.get("params", {{}})
+        tname = params.get("name")
+        targs = params.get("arguments", {{}})
+        if tname == "search_files":
+            resp = {{"jsonrpc": "2.0", "id": req_id, "result": {{"structuredContent": {{"query": targs.get("query", ""), "ranking_basis": "bm25", "limit": targs.get("limit", 20), "content_index_complete": True, "files": [{{"path": "alpha.rs", "file_id": "f1", "score": 12.5, "rank": 1, "metadata_status": "indexed", "analysis_status": "parsed", "content_indexed": True}}]}}}}}}
+        elif tname == "inspect_file_symbols":
+            resp = {{"jsonrpc": "2.0", "id": req_id, "result": {{"structuredContent": {{"path": targs.get("path"), "file_id": "f1", "mode": targs.get("mode"), "status": "ok", "analysis_status": "parsed", "content_index_complete": True, "content_index_errors": [], "offset": 0, "page_size": 20, "returned_count": 1, "has_more": False, "next_offset": None, "symbols": [{{"symbol_id": "s1", "name": "compute_widget", "qualified_name": "alpha::compute_widget", "category": "function", "byte_start": 0, "byte_end": 35, "start_line": 1, "end_line": 1, "score": 9.8, "rank": 1}}]}}}}}}
+        else:
+            resp = {{"jsonrpc": "2.0", "id": req_id, "error": {{"code": -32601, "message": "unknown tool"}}}}
+    else:
+        resp = {{"jsonrpc": "2.0", "id": req_id, "result": {{}}}}
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#,
+        log_path = call_log.display().to_string()
+    );
+    fs::write(&mock_bin, script).unwrap();
+    let mut perms = fs::metadata(&mock_bin).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&mock_bin, perms).unwrap();
+
+    let hg_cfg = CompanionConfig {
+        enabled: Some(true),
+        command: vec![mock_bin.display().to_string()],
+        database: None,
+        socket: None,
+        automatic: Some(false),
+        token_budget: None,
+    };
+    let companions = Companions::detect(None, Some(&hg_cfg), tmp.path());
+    assert!(companions.homegrep.is_available());
+    assert!(companions.homegrep.uses_homegrep_mcp_stdio());
+
+    let ctx = make_ctx(tmp.path(), companions);
+    let grep = GrepTool;
+
+    // 1. hybrid search routes through persistent `homegrep-mcp` `search_files`
+    let search_res = grep
+        .execute(
+            json!({ "query": "compute widget", "mode": "hybrid", "limit": 10 }),
+            &ctx,
+        )
+        .await
+        .expect("homegrep-mcp hybrid search");
+    assert!(search_res.output.contains("#1 alpha.rs"));
+    assert_eq!(
+        search_res.metadata.get("companion"),
+        Some(&json!("homegrep"))
+    );
+
+    // 2. symbol search routes through SAME warm `homegrep-mcp` process (`inspect_file_symbols`)
+    let sym_res = grep
+        .execute(
+            json!({ "query": "compute", "mode": "symbols", "path": "alpha.rs" }),
+            &ctx,
+        )
+        .await
+        .expect("homegrep-mcp symbol inspect");
+    assert!(sym_res.output.contains("alpha::compute_widget"));
+    assert!(sym_res.output.contains("L1-L1"));
+
+    // Verify `initialize` happened only ONCE (persistent process reused across both tool calls!)
+    let logged = fs::read_to_string(&call_log).unwrap();
+    let init_count = logged.lines().filter(|l| *l == "METHOD:initialize").count();
+    assert_eq!(
+        init_count, 1,
+        "expected 1 warm MCP session, got log:\n{logged}"
+    );
+
+    // 3. When `config.homegrep.enabled = false`, built-in exact search runs without spawning HomeGrep
+    let disabled_cfg = CompanionConfig {
+        enabled: Some(false),
+        command: vec![mock_bin.display().to_string()],
+        database: None,
+        socket: None,
+        automatic: None,
+        token_budget: None,
+    };
+    let disabled_companions = Companions::detect(None, Some(&disabled_cfg), tmp.path());
+    assert!(!disabled_companions.homegrep.is_available());
+    let disabled_ctx = make_ctx(tmp.path(), disabled_companions);
+    let exact_res = grep
+        .execute(
+            json!({ "query": "compute_widget", "mode": "hybrid" }),
+            &disabled_ctx,
+        )
+        .await
+        .expect("disabled homegrep exact search");
+    assert!(
+        exact_res
+            .output
+            .contains("alpha.rs:1:pub fn compute_widget")
+    );
+}

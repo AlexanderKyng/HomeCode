@@ -33,9 +33,13 @@ pub enum ToolFormat {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ProtocolKind {
+    #[serde(alias = "local-openai-chat", alias = "openai-chat")]
     LocalOpenaiChat,
+    #[serde(alias = "openai-responses")]
     OpenaiResponses,
+    #[serde(alias = "anthropic-messages")]
     AnthropicMessages,
+    #[serde(alias = "google-gemini")]
     GoogleGemini,
 }
 
@@ -44,9 +48,9 @@ pub enum ProtocolKind {
 pub struct LlamaServerConfig {
     #[serde(default = "default_slots")]
     pub slots: usize,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_true", alias = "cachePrompt")]
     pub cache_prompt: bool,
-    #[serde(default)]
+    #[serde(default, alias = "strictCache")]
     pub strict_cache: bool,
 }
 
@@ -96,7 +100,7 @@ pub struct ProviderConfig {
     pub tool_format: Option<ToolFormat>,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
-    #[serde(default, rename = "llamaServer")]
+    #[serde(default, rename = "llamaServer", alias = "llama_server")]
     pub llama_server: Option<LlamaServerConfig>,
     #[serde(default)]
     pub models: BTreeMap<String, ModelConfig>,
@@ -138,9 +142,9 @@ pub struct AgentOverrideConfig {
     pub hidden: Option<bool>,
     #[serde(default)]
     pub steps: Option<u32>,
-    #[serde(default, rename = "codeMode")]
+    #[serde(default, rename = "codeMode", alias = "code_mode")]
     pub code_mode: Option<bool>,
-    #[serde(default, rename = "codeModeExclude")]
+    #[serde(default, rename = "codeModeExclude", alias = "code_mode_exclude")]
     pub code_mode_exclude: Option<Vec<String>>,
     #[serde(default)]
     pub permission: Option<Value>,

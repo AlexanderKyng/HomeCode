@@ -203,6 +203,7 @@ pub async fn stream(
     let mut atem_parser = use_atem.then(AtemStreamParser::new);
     let mut pending_tools: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
     let mut in_reasoning = false;
+    let mut saw_tool_call = false;
     let mut finish_reason = String::from("stop");
     let mut usage = Usage::default();
 
@@ -272,6 +273,7 @@ pub async fn stream(
                 if let Some(parser) = atem_parser.as_mut() {
                     for parsed in parser.push(&text) {
                         if matches!(parsed, LlmEvent::ToolCall { .. }) {
+                            saw_tool_call = true;
                             finish_reason = "tool-calls".to_string();
                         }
                         let _ = tx.send(parsed).await;
@@ -319,6 +321,7 @@ pub async fn stream(
     if let Some(parser) = atem_parser.as_mut() {
         for parsed in parser.finish() {
             if matches!(parsed, LlmEvent::ToolCall { .. }) {
+                saw_tool_call = true;
                 finish_reason = "tool-calls".to_string();
             }
             let _ = tx.send(parsed).await;
@@ -339,6 +342,7 @@ pub async fn stream(
         } else {
             id
         };
+        saw_tool_call = true;
         finish_reason = "tool-calls".to_string();
         let _ = tx
             .send(LlmEvent::ToolCall {
@@ -349,7 +353,7 @@ pub async fn stream(
             .await;
     }
 
-    if finish_reason == "tool_calls" {
+    if saw_tool_call || finish_reason == "tool_calls" {
         finish_reason = "tool-calls".to_string();
     }
 

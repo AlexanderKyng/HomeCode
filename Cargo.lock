@@ -2139,6 +2139,7 @@ dependencies = [
  "futures",
  "homecode-core",
  "homecode-session",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",
@@ -2154,8 +2155,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "axum",
  "chrono",
  "dashmap",
+ "futures",
  "homecode-codemode",
  "homecode-core",
  "homecode-llm",
