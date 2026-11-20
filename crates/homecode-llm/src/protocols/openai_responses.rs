@@ -227,20 +227,19 @@ impl StreamState {
                                 .map(str::to_string)
                                 .or_else(|| pending.map(|p| p.2))
                                 .unwrap_or_else(|| "{}".to_string());
-                            let arguments = if raw_args.trim().is_empty() {
-                                json!({})
-                            } else {
-                                serde_json::from_str::<Value>(&raw_args)
-                                    .unwrap_or(Value::String(raw_args))
-                            };
-                            self.finish_reason = Some("tool-calls".to_string());
-                            let _ = tx
-                                .send(LlmEvent::ToolCall {
-                                    id: call_id,
-                                    name,
-                                    arguments,
-                                })
-                                .await;
+                            match serde_json::from_str::<Value>(&raw_args) {
+                                Ok(arguments) => {
+                                    self.finish_reason = Some("tool-calls".to_string());
+                                    let _ = tx
+                                        .send(LlmEvent::ToolCall {
+                                            id: call_id,
+                                            name,
+                                            arguments,
+                                        })
+                                        .await;
+                                }
+                                Err(_) => self.finish_reason = Some("length".to_string()),
+                            }
                         }
                         Some("reasoning") => {
                             if self.in_reasoning {
@@ -281,17 +280,17 @@ impl StreamState {
                         self.usage.reasoning = reasoning;
                         self.usage.cache.read = cached;
                     }
-                    if self.finish_reason.is_none() {
-                        let status = resp
-                            .get("status")
-                            .and_then(Value::as_str)
-                            .unwrap_or("completed");
-                        self.finish_reason = Some(if status == "incomplete" {
-                            "length".to_string()
-                        } else {
-                            "stop".to_string()
-                        });
-                    }
+                    let status = resp
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("completed");
+                    self.finish_reason = Some(if status == "incomplete" {
+                        "length".to_string()
+                    } else {
+                        self.finish_reason
+                            .take()
+                            .unwrap_or_else(|| "stop".to_string())
+                    });
                 }
                 return Ok(true);
             }

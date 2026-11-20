@@ -328,14 +328,16 @@ pub async fn stream(
         }
     }
 
+    let complete_tool_turn = finish_reason == "tool_calls" || saw_tool_call;
     for (_, (id, name, args_raw)) in pending_tools {
+        if !complete_tool_turn {
+            continue;
+        }
         if name.is_empty() {
             continue;
         }
-        let arguments = if args_raw.trim().is_empty() {
-            json!({})
-        } else {
-            serde_json::from_str::<Value>(&args_raw).unwrap_or(Value::String(args_raw))
+        let Ok(arguments) = serde_json::from_str::<Value>(&args_raw) else {
+            continue;
         };
         let call_id = if id.is_empty() {
             homecode_core::id::ascending(homecode_core::id::Prefix::Tool)

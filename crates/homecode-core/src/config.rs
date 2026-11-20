@@ -253,7 +253,7 @@ impl Config {
             .or_insert_with(|| ProviderConfig {
                 name: Some("Local llama-server".to_string()),
                 base_url: Some("http://127.0.0.1:8080/v1".to_string()),
-                protocol: Some(ProtocolKind::LocalOpenaiChat),
+                protocol: Some(ProtocolKind::OpenaiResponses),
                 llama_server: Some(LlamaServerConfig::default()),
                 ..Default::default()
             });

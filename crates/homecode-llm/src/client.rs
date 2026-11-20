@@ -43,7 +43,7 @@ impl LlmClient {
             "openai" => ProtocolKind::OpenaiResponses,
             "anthropic" => ProtocolKind::AnthropicMessages,
             "google" => ProtocolKind::GoogleGemini,
-            _ => ProtocolKind::LocalOpenaiChat,
+            _ => ProtocolKind::OpenaiResponses,
         };
         let protocol = pcfg
             .and_then(|p| p.protocol.clone())

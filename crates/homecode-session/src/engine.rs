@@ -1058,8 +1058,8 @@ impl SessionEngine {
 
             last_assistant = Some(assistant_msg);
 
-            let has_tools = finish_reason == "tool-calls";
-            if !has_tools || step == max_steps {
+            let should_continue = matches!(finish_reason.as_str(), "tool-calls" | "length");
+            if !should_continue || step == max_steps {
                 break;
             }
         }

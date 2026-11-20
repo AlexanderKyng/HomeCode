@@ -737,3 +737,33 @@ async fn live_ollama_local_llm_agentic_smoke() {
     println!("Live Ollama text: {combined}");
     assert!(!combined.is_empty() || !reply.parts.is_empty());
 }
+
+#[tokio::test]
+async fn truncated_response_is_not_treated_as_completed() {
+    let tmp = tempdir().expect("tempdir");
+    let paths = test_paths(tmp.path());
+    let ws = tmp.path().join("repo");
+    fs::create_dir_all(&ws).unwrap();
+    let (base_url, cap) = spawn_server(|cap, _body| async move {
+        let turn = cap.requests.lock().unwrap().len();
+        if turn == 1 {
+            sse_response(vec![
+                json!({"choices":[{"index":0,"delta":{"content":"Working"},"finish_reason":null}]}).to_string(),
+                json!({"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}).to_string(),
+            ])
+        } else {
+            sse_response(vec![
+                json!({"choices":[{"index":0,"delta":{"content":"Finished"},"finish_reason":"stop"}]}).to_string(),
+            ])
+        }
+    }).await;
+    write_config(&paths, &ws, &serde_json::to_string(&json!({
+        "model": "local/test",
+        "provider": {"local": {"baseURL": base_url, "protocol": "local_openai_chat"}}
+    })).unwrap());
+    let engine = SessionEngine::init_with_paths(paths, ws, true).await.expect("engine");
+    let session = engine.create_session(None, Some("build".into()), None, None).expect("session");
+    let reply = engine.prompt(&session.id, "Continue the task", None, None).await.expect("prompt");
+    assert_eq!(cap.requests.lock().unwrap().len(), 2, "a truncated response must be continued");
+    assert!(reply.parts.iter().any(|p| matches!(p, Part::Text { text, .. } if text.contains("Finished"))));
+}
