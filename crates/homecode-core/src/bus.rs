@@ -29,6 +29,25 @@ pub enum BusEvent {
         #[serde(rename = "sessionID")]
         session_id: String,
     },
+    #[serde(rename = "background_task.started")]
+    BackgroundTaskStarted {
+        #[serde(rename = "sessionID")]
+        session_id: String,
+        #[serde(rename = "taskID")]
+        task_id: String,
+        description: String,
+    },
+    #[serde(rename = "background_task.completed")]
+    BackgroundTaskCompleted {
+        #[serde(rename = "sessionID")]
+        session_id: String,
+        #[serde(rename = "taskID")]
+        task_id: String,
+        description: String,
+        output_path: String,
+        output_tail: String,
+        exit_code: Option<i32>,
+    },
     #[serde(rename = "session.error")]
     SessionError {
         #[serde(rename = "sessionID")]

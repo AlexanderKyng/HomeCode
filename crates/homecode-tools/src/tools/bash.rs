@@ -1,8 +1,12 @@
 use std::collections::BTreeMap;
+use std::fs::OpenOptions;
+use std::io::{Read, Seek, SeekFrom};
 use std::process::Stdio;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use homecode_core::bus::BusEvent;
+use homecode_core::id::{self, Prefix};
 use homecode_core::permission::bash_prefix;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -22,6 +26,8 @@ struct BashArgs {
     #[serde(default)]
     workdir: Option<String>,
     description: String,
+    #[serde(default)]
+    background: bool,
 }
 
 pub struct BashTool;
@@ -33,7 +39,7 @@ impl Tool for BashTool {
     }
 
     fn description(&self) -> String {
-        "Execute a shell command in the workspace with timeout, permission checks, and output truncation.".to_string()
+        "Execute a shell command in the workspace with permission checks. Set background=true for long-running work that should continue after this tool returns; the agent will resume when it exits.".to_string()
     }
 
     fn parameters_schema(&self) -> Value {
@@ -41,9 +47,10 @@ impl Tool for BashTool {
             "type": "object",
             "properties": {
                 "command": { "type": "string", "description": "Shell command to execute" },
-                "timeout": { "type": "integer", "minimum": 1, "description": "Optional timeout in milliseconds (default: 120000)" },
+                "timeout": { "type": "integer", "minimum": 1, "description": "Optional foreground timeout in milliseconds (default: 120000)" },
                 "workdir": { "type": "string", "description": "Optional working directory (defaults to workspace)" },
-                "description": { "type": "string", "description": "Short description of what the command does" }
+                "description": { "type": "string", "description": "Short description of what the command does" },
+                "background": { "type": "boolean", "description": "Run independently and resume the agent automatically when complete" }
             },
             "required": ["command", "description"]
         })
@@ -108,6 +115,21 @@ impl Tool for BashTool {
         )
         .await?;
 
+        let background_log = if params.background {
+            let directory = ctx.paths.data.join("tool-output");
+            std::fs::create_dir_all(&directory)
+                .map_err(|e| format!("Failed to create background output directory: {e}"))?;
+            let path = directory.join(format!("{}.log", id::ascending(Prefix::Job)));
+            let file = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&path)
+                .map_err(|e| format!("Failed to create background output file: {e}"))?;
+            Some((path, file))
+        } else {
+            None
+        };
+
         let timeout_ms = params.timeout.unwrap_or(DEFAULT_TIMEOUT_MS);
         let shell_bin = std::env::var("SHELL")
             .ok()
@@ -128,13 +150,59 @@ impl Tool for BashTool {
         }
         cmd.current_dir(&cwd)
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stdout(if let Some((_, file)) = &background_log {
+                Stdio::from(file.try_clone().map_err(|e| format!("Failed to open background output: {e}"))?)
+            } else {
+                Stdio::piped()
+            })
+            .stderr(if let Some((_, file)) = &background_log {
+                Stdio::from(file.try_clone().map_err(|e| format!("Failed to open background output: {e}"))?)
+            } else {
+                Stdio::piped()
+            })
             .kill_on_drop(true);
 
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("Failed to spawn shell '{shell_bin}': {e}"))?;
+
+        if params.background {
+            let task_id = id::ascending(Prefix::Job);
+            let output_path = background_log
+                .as_ref()
+                .map(|(path, _)| path.display().to_string())
+                .unwrap_or_default();
+            ctx.bus.publish(BusEvent::BackgroundTaskStarted {
+                session_id: ctx.session_id.clone(),
+                task_id: task_id.clone(),
+                description: params.description.clone(),
+            });
+            let session_id = ctx.session_id.clone();
+            let description = params.description.clone();
+            let bus = ctx.bus.clone();
+            let completed_task_id = task_id.clone();
+            tokio::spawn(async move {
+                let status = child.wait().await.ok();
+                let output_tail = read_output_tail(&output_path);
+                bus.publish(BusEvent::BackgroundTaskCompleted {
+                    session_id,
+                    task_id: completed_task_id,
+                    description,
+                    output_path,
+                    output_tail,
+                    exit_code: status.and_then(|s| s.code()),
+                });
+            });
+            return Ok(ToolOutput {
+                title: params.description,
+                output: format!("Background task started: {task_id}\nOutput log: {}", background_log.as_ref().map(|(path, _)| path.display().to_string()).unwrap_or_default()),
+                metadata: BTreeMap::from([
+                    ("backgroundTaskId".into(), json!(task_id)),
+                    ("outputPath".into(), json!(background_log.as_ref().map(|(path, _)| path.display().to_string()))),
+                ]),
+                ..Default::default()
+            });
+        }
 
         let mut stdout = child.stdout.take();
         let mut stderr = child.stderr.take();
@@ -239,6 +307,41 @@ impl Tool for BashTool {
             metadata,
             ..Default::default()
         })
+    }
+}
+
+fn read_output_tail(path: &str) -> String {
+    const MAX_BYTES: u64 = 8 * 1024;
+    const MAX_LINES: usize = 20;
+
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return "(output log could not be read)".to_string();
+    };
+    let Ok(length) = file.metadata().map(|metadata| metadata.len()) else {
+        return "(output log size could not be read)".to_string();
+    };
+    let offset = length.saturating_sub(MAX_BYTES);
+    if file.seek(SeekFrom::Start(offset)).is_err() {
+        return "(output log could not be read)".to_string();
+    }
+    let mut bytes = Vec::with_capacity(length.saturating_sub(offset) as usize);
+    if file.read_to_end(&mut bytes).is_err() {
+        return "(output log could not be read)".to_string();
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    let tail = lines
+        .iter()
+        .rev()
+        .take(MAX_LINES)
+        .rev()
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n");
+    if offset > 0 {
+        format!("[earlier output omitted]\n{tail}")
+    } else {
+        tail
     }
 }
 

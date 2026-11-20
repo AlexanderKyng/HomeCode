@@ -583,6 +583,7 @@ mod tests {
             store: Store::open_in_memory().unwrap(),
             companions,
             task_runner: None,
+            cancel: None,
         };
 
         // Mixes non-awaited `tools.read(...)` and `parallel([...])` as local LLMs often do.

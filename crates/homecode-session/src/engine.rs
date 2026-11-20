@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
+use std::collections::BTreeSet;
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -11,6 +12,7 @@ use homecode_codemode::CodeModeExecuteTool;
 use homecode_core::agent::{AgentInfo, AgentRegistry, parse_model_ref};
 use homecode_core::auth::AuthStore;
 use homecode_core::bus::{Bus, BusEvent};
+use homecode_core::cancel::CancelHandle;
 use homecode_core::command::CommandRegistry;
 use homecode_core::config::Config;
 use homecode_core::id::{self, Prefix};
@@ -25,15 +27,36 @@ use homecode_core::skill::SkillRegistry;
 use homecode_llm::{LlmClient, LlmEvent, LlmRequest, ToolChoice, ToolSpec};
 use homecode_storage::Store;
 use homecode_tools::{
-    Companions, QuestionBroker, TaskRunner, Tool, ToolContext, ToolRegistry, tools::mcp,
+    Companions, QuestionBroker, TaskRunner, Tool, ToolContext, ToolOutput, ToolRegistry,
+    tools::mcp,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::Notify;
 
 const DEFAULT_MAX_STEPS: u32 = 40;
 
-type CancellationHandle = (Arc<AtomicBool>, Arc<Notify>);
+fn collect_background_tasks(
+    events: &mut tokio::sync::broadcast::Receiver<BusEvent>,
+    session_id: &str,
+) -> (BTreeSet<String>, Vec<String>) {
+    let mut active = BTreeSet::new();
+    let mut completed = Vec::new();
+    loop {
+        match events.try_recv() {
+            Ok(BusEvent::BackgroundTaskStarted { session_id: sid, task_id, .. }) if sid == session_id => { active.insert(task_id); }
+            Ok(BusEvent::BackgroundTaskCompleted { session_id: sid, task_id, description, output_path, output_tail, exit_code }) if sid == session_id => {
+                active.remove(&task_id);
+                completed.push(format!("{description} (task {task_id}, exit code {}, log: {output_path})\nLast output:\n{output_tail}", exit_code.map_or_else(|| "unknown".to_string(), |code| code.to_string())));
+            }
+            Ok(_) => {}
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            | Err(tokio::sync::broadcast::error::TryRecvError::Closed) => break,
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+        }
+    }
+    (active, completed)
+}
+
 
 #[derive(Clone)]
 pub struct SessionEngine {
@@ -54,7 +77,7 @@ pub struct SessionEngine {
     pub companions: Companions,
     pub tools: Arc<ToolRegistry>,
     session_cache: Arc<DashMap<String, Vec<Message>>>,
-    cancellations: Arc<DashMap<String, CancellationHandle>>,
+    cancellations: Arc<DashMap<String, CancelHandle>>,
 }
 
 impl SessionEngine {
@@ -213,8 +236,7 @@ impl SessionEngine {
 
     pub fn cancel(&self, session_id: &str) {
         if let Some(entry) = self.cancellations.get(session_id) {
-            entry.0.store(true, Ordering::SeqCst);
-            entry.1.notify_waiters();
+            entry.cancel();
         }
         self.permissions.cancel_session(session_id);
         self.questions.cancel_session(session_id);
@@ -282,25 +304,30 @@ impl SessionEngine {
             }
         }
 
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-        let cancel_notify = Arc::new(Notify::new());
-        self.cancellations.insert(
-            session_id.to_string(),
-            (Arc::clone(&cancel_flag), Arc::clone(&cancel_notify)),
-        );
+        let cancel_handle = CancelHandle::new();
+        self.cancellations
+            .insert(session_id.to_string(), cancel_handle.clone());
         self.bus.publish(BusEvent::SessionStatus {
             session_id: session_id.to_string(),
             status: SessionStatus::Busy,
         });
 
+        let mut task_events = self.bus.subscribe();
+
         let run_result = self
-            .run_loop(
-                &mut session,
-                user_text,
-                Arc::clone(&cancel_flag),
-                Arc::clone(&cancel_notify),
-            )
+            .run_loop(&mut session, user_text, cancel_handle.clone())
             .await;
+
+        let background_follow_up = if run_result.is_ok() {
+            let (active, completed) = collect_background_tasks(&mut task_events, session_id);
+            if !active.is_empty() {
+                Some((active, completed, task_events, session.agent.clone(), session.model.clone()))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
 
         self.cancellations.remove(session_id);
         if let Err(err) = &run_result {
@@ -317,6 +344,39 @@ impl SessionEngine {
             session_id: session_id.to_string(),
         });
 
+        if let Some((active, mut completed, mut task_events, agent, model)) = background_follow_up {
+            let engine = Arc::clone(self);
+            let session_id = session_id.to_string();
+            tokio::spawn(async move {
+                let mut active = active;
+                while !active.is_empty() {
+                    match task_events.recv().await {
+                        Ok(BusEvent::BackgroundTaskStarted { session_id: sid, task_id, .. }) if sid == session_id => { active.insert(task_id); }
+                        Ok(BusEvent::BackgroundTaskCompleted { session_id: sid, task_id, description, output_path, output_tail, exit_code }) if sid == session_id => {
+                            active.remove(&task_id);
+                            completed.push(format!("{description} (task {task_id}, exit code {}, log: {output_path})\nLast output:\n{output_tail}", exit_code.map_or_else(|| "unknown".to_string(), |code| code.to_string())));
+                        }
+                        Ok(_) => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                    }
+                }
+                let follow_up = format!(
+                    "The background task(s) you launched have completed:\n{}\nReview the results and continue the user's request. Report any failures.",
+                    completed.join("\n")
+                );
+                let runtime = tokio::runtime::Handle::current();
+                tokio::task::spawn_blocking(move || {
+                    runtime.block_on(engine.prompt(
+                        &session_id,
+                        &follow_up,
+                        agent.as_deref(),
+                        model,
+                    ))
+                });
+            });
+        }
+
         run_result
     }
 
@@ -324,9 +384,10 @@ impl SessionEngine {
         self: &Arc<Self>,
         session: &mut Session,
         user_text: &str,
-        cancel_flag: Arc<AtomicBool>,
-        cancel_notify: Arc<Notify>,
+        cancel_handle: CancelHandle,
     ) -> Result<Message, String> {
+        let cancel_flag = cancel_handle.flag_handle();
+        let cancel_notify = cancel_handle.notify_handle();
         let mut history = self.get_or_load_messages(&session.id)?;
 
         // Append new user message.
@@ -764,7 +825,10 @@ impl SessionEngine {
                 return Err(err);
             }
 
-            // Execute pending tool calls.
+            // Execute pending tool calls. Independent calls run concurrently
+            // (bounded); mutating file tools serialize on per-file locks inside
+            // homecode-tools. Results are applied to the message in the original
+            // call order so persistence and events stay deterministic.
             let tool_map: BTreeMap<String, Arc<dyn Tool>> = active_tools
                 .iter()
                 .map(|t| (t.id().to_string(), Arc::clone(t)))
@@ -772,25 +836,9 @@ impl SessionEngine {
 
             let mut edited_files_in_step: Vec<FileDiff> = Vec::new();
 
-            for (call_id, tool_name, arguments) in pending_tool_calls {
-                if cancel_flag.load(Ordering::SeqCst) {
-                    if !edited_files_in_step.is_empty() {
-                        apply_session_diffs(
-                            session,
-                            &mut assistant_msg,
-                            &self.bus,
-                            edited_files_in_step,
-                        );
-                    }
-                    self.persist_interrupted_assistant(
-                        session,
-                        &mut history,
-                        assistant_msg,
-                        "cancelled",
-                        "Session cancelled",
-                    );
-                    return Err("Session cancelled".into());
-                }
+            // Doom-loop gating stays sequential (it depends on call history).
+            let mut doom_blocked_map: BTreeMap<String, Option<String>> = BTreeMap::new();
+            for (call_id, tool_name, arguments) in &pending_tool_calls {
                 let sig = format!("{tool_name}:{}", arguments);
                 recent_tool_sigs.push(sig);
                 let mut doom_blocked: Option<String> = None;
@@ -813,7 +861,16 @@ impl SessionEngine {
                         doom_blocked = Some(err);
                     }
                 }
+                doom_blocked_map.insert(call_id.clone(), doom_blocked);
+            }
 
+            let exec_semaphore = Arc::new(tokio::sync::Semaphore::new(8));
+            let mut joins: tokio::task::JoinSet<(String, Result<ToolOutput, String>)> =
+                tokio::task::JoinSet::new();
+            for (call_id, tool_name, arguments) in pending_tool_calls.iter() {
+                if cancel_flag.load(Ordering::SeqCst) {
+                    break;
+                }
                 let tctx = ToolContext {
                     session_id: session.id.clone(),
                     message_id: assistant_msg_id.clone(),
@@ -832,15 +889,61 @@ impl SessionEngine {
                     store: self.store.clone(),
                     companions: self.companions.clone(),
                     task_runner: Some(Arc::clone(self) as Arc<dyn TaskRunner>),
+                    cancel: Some(cancel_handle.clone()),
                 };
+                let tool_name = tool_name.clone();
+                let arguments = arguments.clone();
+                let call_id = call_id.clone();
+                let doom_blocked = doom_blocked_map.get(&call_id).cloned().flatten();
+                let tool = tool_map.get(&tool_name).cloned();
+                let sem = Arc::clone(&exec_semaphore);
+                joins.spawn(async move {
+                    let _permit = sem.acquire_owned().await.ok();
+                    let exec_res = if let Some(err) = doom_blocked {
+                        Err(err)
+                    } else if let Some(tool) = tool {
+                        tool.execute(arguments, &tctx).await
+                    } else {
+                        Err(format!("Unknown or unavailable tool '{tool_name}'"))
+                    };
+                    (call_id, exec_res)
+                });
+            }
 
-                let exec_res = if let Some(err) = doom_blocked {
-                    Err(err)
-                } else if let Some(tool) = tool_map.get(&tool_name) {
-                    tool.execute(arguments.clone(), &tctx).await
-                } else {
-                    Err(format!("Unknown or unavailable tool '{tool_name}'"))
-                };
+            let mut exec_results: BTreeMap<String, Result<ToolOutput, String>> = BTreeMap::new();
+            while let Some(joined) = joins.join_next().await {
+                match joined {
+                    Ok((call_id, exec_res)) => {
+                        exec_results.insert(call_id, exec_res);
+                    }
+                    Err(err) => {
+                        exec_results.insert(format!("join_error_{err}"), Err(err.to_string()));
+                    }
+                }
+            }
+
+            for (call_id, tool_name, arguments) in pending_tool_calls.iter() {
+                if cancel_flag.load(Ordering::SeqCst) {
+                    if !edited_files_in_step.is_empty() {
+                        apply_session_diffs(
+                            session,
+                            &mut assistant_msg,
+                            &self.bus,
+                            edited_files_in_step,
+                        );
+                    }
+                    self.persist_interrupted_assistant(
+                        session,
+                        &mut history,
+                        assistant_msg,
+                        "cancelled",
+                        "Session cancelled",
+                    );
+                    return Err("Session cancelled".into());
+                }
+                let exec_res = exec_results
+                    .remove(call_id)
+                    .unwrap_or_else(|| Err("Tool call was not executed".to_string()));
 
                 let end_ts = Utc::now().timestamp_millis();
                 let mut switch_agent: Option<String> = None;
@@ -848,7 +951,7 @@ impl SessionEngine {
                 if let Some(Part::Tool { state, .. }) = assistant_msg
                     .parts
                     .iter_mut()
-                    .find(|p| matches!(p, Part::Tool { call_id: cid, .. } if cid == &call_id))
+                    .find(|p| matches!(p, Part::Tool { call_id: cid, .. } if cid == call_id))
                 {
                     state.time_end = Some(end_ts);
                     match exec_res {
@@ -859,8 +962,8 @@ impl SessionEngine {
                                 switch_agent = Some(next_agent.to_string());
                             }
                             record_file_diffs(
-                                &tool_name,
-                                &arguments,
+                                tool_name,
+                                arguments,
                                 &out.metadata,
                                 &mut edited_files_in_step,
                             );
@@ -879,7 +982,7 @@ impl SessionEngine {
                 if let Some(updated_part) = assistant_msg
                     .parts
                     .iter()
-                    .find(|p| matches!(p, Part::Tool { call_id: cid, .. } if cid == &call_id))
+                    .find(|p| matches!(p, Part::Tool { call_id: cid, .. } if cid == call_id))
                 {
                     self.bus.publish(BusEvent::PartUpdated {
                         part: Box::new(updated_part.clone()),

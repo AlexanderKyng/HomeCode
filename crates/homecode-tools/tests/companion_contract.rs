@@ -45,6 +45,7 @@ fn make_ctx(dir: &std::path::Path, companions: Companions) -> ToolContext {
         store: Store::open_in_memory().expect("in-memory sqlite"),
         companions,
         task_runner: None,
+        cancel: None,
     }
 }
 

@@ -1,21 +1,42 @@
 const FNV_OFFSET: u32 = 0x811c_9dc5;
 const FNV_PRIME: u32 = 0x0100_0193;
-const MAX_LINE_LENGTH: usize = 2000;
+pub const MAX_LINE_LENGTH: usize = 2000;
 const MAX_BYTES: usize = 50 * 1024;
 
-pub fn normalize(line: &str) -> &str {
-    let trimmed_cr = line.strip_suffix('\r').unwrap_or(line);
-    trimmed_cr.trim_end_matches(|c: char| c.is_whitespace())
+/// Matches TS `normalize` in `packages/homecode/src/tool/hash.ts`: strip ALL
+/// carriage returns, then trailing whitespace.
+pub fn normalize(line: &str) -> String {
+    line.replace('\r', "")
+        .trim_end_matches(|c: char| c.is_whitespace())
+        .to_string()
 }
 
 pub fn hash_line(line: &str) -> String {
     let input = normalize(line);
+    hash_line_units(&input.encode_utf16().collect::<Vec<_>>())
+}
+
+pub fn hash_line_units(units: &[u16]) -> String {
     let mut h = FNV_OFFSET;
-    for unit in input.encode_utf16() {
+    for &unit in units {
         h ^= u32::from(unit);
         h = h.wrapping_mul(FNV_PRIME);
     }
     to_base36_trunc6(h)
+}
+
+pub const MAX_LINE_SUFFIX: &str = "... (line truncated to 2000 chars)";
+
+/// Truncate to `max` UTF-16 code units (JS `String.prototype.substring`
+/// semantics, as used by the TS implementation). Returns the display string
+/// (with suffix when truncated) and the clean string to hash.
+pub fn truncate_line_utf16(line: &str, max: usize) -> (String, String) {
+    let units: Vec<u16> = line.encode_utf16().collect();
+    if units.len() <= max {
+        return (line.to_string(), line.to_string());
+    }
+    let prefix = String::from_utf16_lossy(&units[..max]);
+    (format!("{prefix}{MAX_LINE_SUFFIX}"), prefix)
 }
 
 fn to_base36_trunc6(mut num: u32) -> String {
@@ -51,13 +72,8 @@ pub fn format_hashed_lines(text: &str, offset: usize) -> HashedOutput {
     for (idx, raw_line) in lines.iter().enumerate() {
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
         let line_number = offset + idx;
-        let (display, clean) = if line.chars().count() > MAX_LINE_LENGTH {
-            let prefix: String = line.chars().take(MAX_LINE_LENGTH).collect();
-            let suffix = format!("... (line truncated to {MAX_LINE_LENGTH} chars)");
-            (format!("{prefix}{suffix}"), prefix)
-        } else {
-            (line.to_string(), line.to_string())
-        };
+        // TS truncates by UTF-16 code units and hashes the truncated prefix.
+        let (display, clean) = truncate_line_utf16(line, MAX_LINE_LENGTH);
         let hash = hash_line(&clean);
         let entry = format!("{line_number}|{hash}| {display}");
         let entry_bytes = entry.len() + usize::from(!formatted_lines.is_empty());

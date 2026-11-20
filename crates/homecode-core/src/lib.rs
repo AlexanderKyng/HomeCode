@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod auth;
 pub mod bus;
+pub mod cancel;
 pub mod command;
 pub mod config;
 pub mod id;

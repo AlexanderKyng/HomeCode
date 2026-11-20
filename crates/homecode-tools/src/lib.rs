@@ -1,4 +1,5 @@
 pub mod companion;
+pub mod fsutil;
 pub mod hash;
 pub mod registry;
 pub mod tool;

@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use homecode_core::agent::AgentRegistry;
 use homecode_core::bus::{Bus, BusEvent};
+use homecode_core::cancel::CancelHandle;
 use homecode_core::config::Config;
 use homecode_core::id::{self, Prefix};
 use homecode_core::paths::AppPaths;
@@ -132,6 +133,25 @@ pub struct ToolContext {
     pub store: Store,
     pub companions: Companions,
     pub task_runner: Option<Arc<dyn TaskRunner>>,
+    /// Cooperative cancellation for long-running tools (bash, Code Mode).
+    /// `None` means "no cancellation wired" (tests, one-shot contexts).
+    pub cancel: Option<CancelHandle>,
+}
+
+impl ToolContext {
+    /// True when the owning session was cancelled.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|c| c.is_cancelled())
+    }
+
+    /// Future that resolves when the owning session is cancelled.
+    pub async fn cancelled(&self) {
+        if let Some(c) = &self.cancel {
+            c.cancelled().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    }
 }
 
 impl ToolContext {
