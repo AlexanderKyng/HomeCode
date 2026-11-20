@@ -35,6 +35,8 @@ struct MemoryArgs {
     tool_name: Option<String>,
     #[serde(default)]
     context: Option<String>,
+    #[serde(default)]
+    payload: Option<Value>,
 }
 
 pub struct MemoryTool;
@@ -46,7 +48,7 @@ impl Tool for MemoryTool {
     }
 
     fn description(&self) -> String {
-        "Native HomeMem companion tool (`search`, `write`, `read`, `status`, `policy_list`, `policy_check`, `skill_list`). Delegates directly to the background `homemem` companion daemon/CLI when installed.".to_string()
+        "Native HomeMem companion tool. Supports every HomeMem daemon operation: `ping`, `version`, `observe`, `shadow`, `recall`, `search`, `write`, `read`, `status`, `metrics`, `compile`, `delete_observation`, `expire_observations_before`, `policy_evaluate`, `policy_check`, `policy_list` (`policies` alias), and `skill_list` (`skills` alias). For daemon operations other than the simple memory and policy calls, pass their native request object in `payload`. This uses HomeMem's native Unix-socket protocol, never MCP.".to_string()
     }
 
     fn parameters_schema(&self) -> Value {
@@ -55,7 +57,7 @@ impl Tool for MemoryTool {
             "properties": {
                 "subtool": {
                     "type": "string",
-                    "enum": ["search", "write", "read", "status", "policy_list", "policy_check", "skill_list"]
+                    "enum": ["ping", "version", "observe", "shadow", "recall", "search", "write", "read", "status", "metrics", "compile", "delete_observation", "expire_observations_before", "policy_evaluate", "policy_check", "policy_list", "policies", "skill_list", "skills"]
                 },
                 "query": { "type": "string" },
                 "scope": { "type": "string", "description": "Memory scope (alias: wing)" },
@@ -69,7 +71,11 @@ impl Tool for MemoryTool {
                 "last_n": { "type": "integer" },
                 "command": { "type": "string", "description": "Shell command for policy_check" },
                 "tool_name": { "type": "string", "description": "Tool name for policy_check" },
-                "context": { "type": "string", "description": "Extra context for policy_check" }
+                "context": { "type": "string", "description": "Extra context for policy_check" },
+                "payload": {
+                    "type": "object",
+                    "description": "Native HomeMem daemon parameters. observe accepts an Observation object or {observations:[...]}; shadow accepts {observations:[...], request?: RecallRequest}; recall accepts a RecallRequest {package, package_version, diagnostic_fingerprint, symbol, token_budget}; compile accepts {full?: boolean}; delete_observation accepts {id}; expire_observations_before accepts {cutoff_ms}; metrics, ping, and version accept {}."
+                }
             },
             "required": ["subtool"]
         })
@@ -101,69 +107,97 @@ impl Tool for MemoryTool {
             .or(params.agent_name.as_deref())
             .unwrap_or(&ctx.agent);
 
-        let payload = match params.subtool.as_str() {
-            "search" => {
-                let query = params
-                    .query
-                    .as_deref()
-                    .filter(|q| !q.trim().is_empty())
-                    .ok_or_else(|| "'query' is required for memory search".to_string())?;
-                json!({
-                    "query": query,
-                    "scope": scope,
-                    "topic": topic,
-                    "limit": params.limit.unwrap_or(5).clamp(1, 10),
-                })
+        let payload = if let Some(payload) = params.payload.clone() {
+            payload
+        } else {
+            match params.subtool.as_str() {
+                "search" => {
+                    let query = params
+                        .query
+                        .as_deref()
+                        .filter(|q| !q.trim().is_empty())
+                        .ok_or_else(|| "'query' is required for memory search".to_string())?;
+                    json!({
+                        "query": query,
+                        "scope": scope,
+                        "topic": topic,
+                        "limit": params.limit.unwrap_or(5).clamp(1, 10),
+                    })
+                }
+                "write" => {
+                    let content = params
+                        .content
+                        .as_deref()
+                        .filter(|c| !c.trim().is_empty())
+                        .ok_or_else(|| "'content' is required for memory write".to_string())?;
+                    json!({
+                        "content": content,
+                        "scope": scope,
+                        "topic": topic.as_deref().unwrap_or("general"),
+                        "author": author,
+                        "session_id": ctx.session_id,
+                        "producer": "homecode-rust",
+                        "workspace_id": ctx.worktree.display().to_string(),
+                    })
+                }
+                "read" => {
+                    json!({
+                        "scope": explicit_scope,
+                        "limit": params.last_n.or(params.limit).unwrap_or(10).clamp(1, 100),
+                    })
+                }
+                "policy_list" | "policies" => {
+                    json!({
+                        "scope": explicit_scope.as_deref().unwrap_or("shared"),
+                    })
+                }
+                "policy_check" | "policy_evaluate" => {
+                    json!({
+                        "scope": explicit_scope.as_deref().unwrap_or("shared"),
+                        "command": params.command,
+                        "tool_name": params.tool_name,
+                        "context": params.context.or(params.content).or(params.query).unwrap_or_default(),
+                    })
+                }
+                "skill_list" | "skills" => {
+                    json!({
+                        "scope": explicit_scope.as_deref().unwrap_or("shared"),
+                    })
+                }
+                "status" => json!({}),
+                "metrics" | "ping" | "version" => json!({}),
+                "observe"
+                | "shadow"
+                | "recall"
+                | "compile"
+                | "delete_observation"
+                | "expire_observations_before" => {
+                    return Err(format!(
+                        "'payload' is required for HomeMem {}",
+                        params.subtool
+                    ));
+                }
+                other => return Err(format!("Unsupported memory subtool '{other}'")),
             }
-            "write" => {
-                let content = params
-                    .content
-                    .as_deref()
-                    .filter(|c| !c.trim().is_empty())
-                    .ok_or_else(|| "'content' is required for memory write".to_string())?;
-                json!({
-                    "content": content,
-                    "scope": scope,
-                    "topic": topic.as_deref().unwrap_or("general"),
-                    "author": author,
-                    "session_id": ctx.session_id,
-                    "producer": "homecode-rust",
-                    "workspace_id": ctx.worktree.display().to_string(),
-                })
-            }
-            "read" => {
-                json!({
-                    "scope": explicit_scope,
-                    "limit": params.last_n.or(params.limit).unwrap_or(10).clamp(1, 100),
-                })
-            }
-            "policy_list" => {
-                json!({
-                    "scope": explicit_scope.as_deref().unwrap_or("shared"),
-                })
-            }
-            "policy_check" => {
-                json!({
-                    "scope": explicit_scope.as_deref().unwrap_or("shared"),
-                    "command": params.command,
-                    "tool_name": params.tool_name,
-                    "context": params.context.or(params.content).or(params.query).unwrap_or_default(),
-                })
-            }
-            "skill_list" => {
-                json!({
-                    "scope": explicit_scope.as_deref().unwrap_or("shared"),
-                })
-            }
-            "status" => json!({}),
-            other => return Err(format!("Unsupported memory subtool '{other}'")),
         };
 
-        let result = ctx
-            .companions
-            .homemem
-            .request(&params.subtool, payload)
-            .await?;
+        let (method, payload) = if params.subtool == "observe" {
+            let observations = payload
+                .get("observations")
+                .cloned()
+                .unwrap_or_else(|| payload.clone());
+            (params.subtool.as_str(), observations)
+        } else if params.subtool == "policies" {
+            ("policy_list", payload)
+        } else if params.subtool == "skills" {
+            ("skill_list", payload)
+        } else if params.subtool == "policy_evaluate" {
+            ("policy_evaluate", payload)
+        } else {
+            (params.subtool.as_str(), payload)
+        };
+
+        let result = ctx.companions.homemem.request(method, payload).await?;
 
         let mut metadata = BTreeMap::new();
         metadata.insert("subtool".into(), json!(params.subtool));

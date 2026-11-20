@@ -10,8 +10,7 @@ use homecode_core::permission::PermissionBroker;
 use homecode_core::skill::SkillRegistry;
 use homecode_storage::Store;
 use homecode_tools::tools::grep::GrepTool;
-use homecode_tools::tools::memory::MemoryTool;
-use homecode_tools::{Companions, QuestionBroker, Tool, ToolContext};
+use homecode_tools::{Companions, QuestionBroker, Tool, ToolContext, ToolRegistry};
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
@@ -83,7 +82,10 @@ async fn homemem_real_binary_daemon_and_cli_contract() {
     let companions = Companions::detect(Some(&hm_cfg), None, tmp.path());
     assert!(companions.homemem.is_available());
     let ctx = make_ctx(tmp.path(), companions.clone());
-    let mem_tool = MemoryTool;
+    let registry = ToolRegistry::with_builtins(&companions, false);
+    let mem_tool = registry
+        .get("memory")
+        .expect("detected HomeMem should register the native memory tool");
 
     // 1. write via Unix socket daemon (auto-spawns `homemem serve`, verifies handshake + `scope`/`topic`)
     let write_out = mem_tool
@@ -143,6 +145,53 @@ async fn homemem_real_binary_daemon_and_cli_contract() {
     let policy_json: Value = serde_json::from_str(&policy_out.output).expect("valid JSON");
     assert!(policy_json.get("policies").is_some());
 
+    let policy_evaluate = mem_tool
+        .execute(
+            json!({
+                "subtool": "policy_evaluate",
+                "scope": "contract-suite",
+                "tool_name": "bash",
+                "context": "native alias check"
+            }),
+            &ctx,
+        )
+        .await
+        .expect("policy_evaluate alias");
+    assert!(
+        serde_json::from_str::<Value>(&policy_evaluate.output)
+            .expect("valid JSON")
+            .get("policies")
+            .is_some()
+    );
+
+    let policy_list = mem_tool
+        .execute(
+            json!({ "subtool": "policies", "scope": "contract-suite" }),
+            &ctx,
+        )
+        .await
+        .expect("policies alias");
+    assert!(
+        serde_json::from_str::<Value>(&policy_list.output)
+            .expect("valid JSON")
+            .get("policies")
+            .is_some()
+    );
+
+    let skill_list = mem_tool
+        .execute(
+            json!({ "subtool": "skills", "scope": "contract-suite" }),
+            &ctx,
+        )
+        .await
+        .expect("skills alias");
+    assert!(
+        serde_json::from_str::<Value>(&skill_list.output)
+            .expect("valid JSON")
+            .get("skills")
+            .is_some()
+    );
+
     // 4. status
     let status_out = mem_tool
         .execute(json!({ "subtool": "status" }), &ctx)
@@ -150,6 +199,129 @@ async fn homemem_real_binary_daemon_and_cli_contract() {
         .expect("status");
     let status_json: Value = serde_json::from_str(&status_out.output).expect("valid JSON");
     assert!(status_json.get("status").is_some());
+
+    for subtool in ["ping", "version", "metrics"] {
+        let out = mem_tool
+            .execute(json!({ "subtool": subtool }), &ctx)
+            .await
+            .unwrap_or_else(|error| panic!("{subtool}: {error}"));
+        let response: Value = serde_json::from_str(&out.output).expect("valid JSON");
+        assert!(!response.is_null(), "{subtool} should return a result");
+    }
+
+    let observation = json!({
+        "id": "homecode-native-observation-1",
+        "occurred_at_ms": 1_800_000_000_000_i64,
+        "sequence": 1,
+        "stream": {
+            "producer": "homecode-rust-contract",
+            "workspace_id": "contract-suite",
+            "session_id": "ses_contract_test"
+        },
+        "correlation_id": null,
+        "kind": {
+            "type": "explicit_memory_observed",
+            "content": "Native observe operation marker",
+            "scope": "contract-suite",
+            "topic": "native-api",
+            "author": "contract-test"
+        }
+    });
+    let observe_out = mem_tool
+        .execute(
+            json!({ "subtool": "observe", "payload": observation }),
+            &ctx,
+        )
+        .await
+        .expect("observe");
+    assert_eq!(
+        serde_json::from_str::<Value>(&observe_out.output).expect("valid JSON")["ingested"],
+        json!(1)
+    );
+
+    let recall_request = json!({
+        "package": "homecode-contract",
+        "package_version": "0.1.0",
+        "diagnostic_fingerprint": "contract-fingerprint",
+        "symbol": "MemoryTool",
+        "token_budget": 128
+    });
+    let shadow_out = mem_tool
+        .execute(
+            json!({
+                "subtool": "shadow",
+                "payload": { "observations": [], "request": recall_request }
+            }),
+            &ctx,
+        )
+        .await
+        .expect("shadow");
+    assert!(
+        serde_json::from_str::<Value>(&shadow_out.output)
+            .expect("valid JSON")
+            .get("retrieval")
+            .is_some()
+    );
+
+    let recall_out = mem_tool
+        .execute(
+            json!({ "subtool": "recall", "payload": recall_request }),
+            &ctx,
+        )
+        .await
+        .expect("recall");
+    assert!(
+        serde_json::from_str::<Value>(&recall_out.output)
+            .expect("valid JSON")
+            .get("retrieval")
+            .is_some()
+    );
+
+    let compile_out = mem_tool
+        .execute(
+            json!({ "subtool": "compile", "payload": { "full": true } }),
+            &ctx,
+        )
+        .await
+        .expect("compile");
+    assert!(
+        serde_json::from_str::<Value>(&compile_out.output)
+            .expect("valid JSON")
+            .get("episodes")
+            .is_some()
+    );
+
+    let delete_id = write_json["observation_id"]
+        .as_str()
+        .expect("write returned observation id");
+    let delete_out = mem_tool
+        .execute(
+            json!({ "subtool": "delete_observation", "payload": { "id": delete_id } }),
+            &ctx,
+        )
+        .await
+        .expect("delete_observation");
+    assert_eq!(
+        serde_json::from_str::<Value>(&delete_out.output).expect("valid JSON")["deleted"],
+        json!(true)
+    );
+
+    let expire_out = mem_tool
+        .execute(
+            json!({
+                "subtool": "expire_observations_before",
+                "payload": { "cutoff_ms": 9_000_000_000_000_000_i64 }
+            }),
+            &ctx,
+        )
+        .await
+        .expect("expire_observations_before");
+    assert!(
+        serde_json::from_str::<Value>(&expire_out.output)
+            .expect("valid JSON")
+            .get("deleted")
+            .is_some()
+    );
 
     // 5. Domain error (`write` with missing content) MUST surface directly from daemon without silent retry
     let domain_err = companions

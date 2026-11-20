@@ -296,6 +296,23 @@ impl CompanionClient {
         cmd.args(base_args);
         match self.kind {
             CompanionKind::HomeMem => {
+                if !matches!(
+                    method,
+                    "search"
+                        | "write"
+                        | "read"
+                        | "status"
+                        | "policy_list"
+                        | "policies"
+                        | "policy_check"
+                        | "policy_evaluate"
+                        | "skill_list"
+                        | "skills"
+                ) {
+                    return Err(format!(
+                        "HomeMem operation '{method}' requires the native daemon transport; the one-shot CLI fallback only supports memory and policy queries"
+                    ));
+                }
                 cmd.args(["memory", "--database", &self.database_or_root]);
                 let mut payload = normalize_params_for_homemem_cli(method, params);
                 payload.insert("subtool".into(), json!(cli_subtool_name(method)));

@@ -11,17 +11,27 @@
   - Auto-spawn: `homemem serve --database <db> --socket <sock>`.
   - Mandatory handshake on connect: `{"id":1,"method":"version","params":{}}` -> expects `{"ok":true,"result":{"protocol_version":1,...}}`.
   - Envelope: `{"id":u64,"method":str,"params":object}` -> `{"id":u64,"ok":bool,"result":any,"error":str?}`.
-  - Methods & parameters:
+  - Methods & parameters (all available through HomeCode's native `memory` tool):
+    - `ping`, `version`: `{}`
+    - `observe`: one `Observation` object or an array of observations
+    - `shadow`: `{ observations: Observation[], request?: RecallRequest }`
+    - `recall`: a `RecallRequest` object
     - `search`: `{ query, scope?, limit? (1..=10) }`
     - `write`: `{ content, scope (required), topic?, author?, session_id?, producer? }`
     - `read`: `{ scope?, limit? (1..=100) }`
     - `status`: `{}`
-    - `policy_list`: `{ scope? }`
-    - `policy_check`: `{ scope?, command?, tool_name?, context? }`
-    - `skill_list`: `{ scope? }`
+    - `metrics`: `{}`
+    - `compile`: `{ full?: boolean }`
+    - `delete_observation`: `{ id }`
+    - `expire_observations_before`: `{ cutoff_ms }`
+    - `policy_check` (`policy_evaluate` alias): `{ scope?, command?, tool_name?, context? }`
+    - `policy_list` (`policies` alias): `{ scope? }`
+    - `skill_list` (`skills` alias): `{ scope? }`
+  - HomeCode sends these methods directly over the native HomeMem socket protocol; the `memory` tool's `payload` argument carries each operation's native parameter object. It does not connect to HomeMem's MCP server.
   - Domain errors (`ok: false`) MUST propagate as errors and MUST NOT silently re-run via CLI.
 - **Portable CLI fallback** (only when Unix socket transport is unavailable):
   - `homemem memory --database <db>` reading single JSON request from `stdin`, auto-mapping `scope -> wing`, `topic -> room`, and `subtool` (`policy_evaluate -> policy_check`).
+  - This one-shot interface supports explicit memory and policy/skill queries. The full daemon API requires the native socket; HomeCode returns an explicit transport error if that daemon cannot be started instead of routing through MCP.
 
 ## 2. HomeGrep (`homegrep-mcp` / `homegrep`)
 
