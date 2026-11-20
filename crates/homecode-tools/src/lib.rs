@@ -2,6 +2,7 @@ pub mod companion;
 pub mod fsutil;
 pub mod hash;
 pub mod registry;
+pub mod sandbox;
 pub mod tool;
 pub mod tools;
 pub mod truncate;

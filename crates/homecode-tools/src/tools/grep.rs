@@ -65,11 +65,14 @@ impl Tool for GrepTool {
         .await?;
 
         let has_homegrep = ctx.companions.homegrep.is_available();
-        let requested_mode =
+        let requested_mode = if ctx.permissions.is_yolo() {
+            "exact"
+        } else {
             params
                 .mode
                 .as_deref()
-                .unwrap_or(if has_homegrep { "hybrid" } else { "exact" });
+                .unwrap_or(if has_homegrep { "hybrid" } else { "exact" })
+        };
         let limit = params.limit.unwrap_or(50).clamp(1, 500);
 
         if requested_mode == "symbols" {
@@ -192,6 +195,9 @@ fn exact_search(
         .hidden(false)
         .git_ignore(true)
         .git_global(true)
+        .filter_entry(|entry| {
+            !homecode_core::permission::is_sensitive_path(&entry.path().to_string_lossy())
+        })
         .build();
 
     for entry in walker.flatten() {

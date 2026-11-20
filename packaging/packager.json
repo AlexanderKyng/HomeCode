@@ -13,6 +13,9 @@
       "path": "homecode",
       "main": true,
       "args": ["gui"]
+    },
+    {
+      "path": "homecode-sandbox-helper"
     }
   ],
   "icons": [
@@ -27,6 +30,7 @@
     "section": "devel",
     "priority": "optional",
     "files": {
+      "/usr/bin/homecode-sandbox-helper": "target/release/homecode-sandbox-helper",
       "/usr/share/applications/homecode.desktop": "packaging/linux/homecode.desktop",
       "/usr/share/icons/hicolor/512x512/apps/homecode.png": "assets/homecode-512.png",
       "/usr/share/icons/hicolor/scalable/apps/homecode.svg": "assets/homecode.svg"

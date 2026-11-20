@@ -152,6 +152,10 @@ impl PermissionBroker {
         }
     }
 
+    pub fn is_yolo(&self) -> bool {
+        self.skip_all
+    }
+
     pub fn load_approved(&self, rules: Ruleset) {
         if let Ok(mut guard) = self.approved_always.lock() {
             *guard = rules;
@@ -166,6 +170,13 @@ impl PermissionBroker {
     }
 
     pub fn check(&self, permission: &str, pattern: &str, session_ruleset: &[Rule]) -> Rule {
+        if self.skip_all && permission == "external_directory" {
+            return Rule {
+                permission: permission.to_string(),
+                pattern: pattern.to_string(),
+                action: Action::Deny,
+            };
+        }
         let approved = self
             .approved_always
             .lock()
@@ -175,7 +186,7 @@ impl PermissionBroker {
         let res = evaluate(permission, pattern, &combined);
         if self.skip_all && res.action == Action::Ask {
             return Rule {
-                action: Action::Allow,
+                action: yolo_action(permission, pattern),
                 ..res
             };
         }
@@ -183,6 +194,9 @@ impl PermissionBroker {
     }
 
     pub async fn ask(&self, req: AskRequest) -> Result<AskDecision, String> {
+        if self.skip_all && req.permission == "external_directory" {
+            return Err("Permission denied by the YOLO sandbox profile (external directories are unavailable)".into());
+        }
         let approved = self
             .approved_always
             .lock()
@@ -200,11 +214,15 @@ impl PermissionBroker {
                         rule.permission, rule.pattern
                     ));
                 }
-                Action::Ask => {
-                    if !self.skip_all {
-                        needs_ask = true;
+                Action::Ask if self.skip_all => {
+                    if yolo_action(&req.permission, pattern) == Action::Deny {
+                        return Err(format!(
+                            "Permission denied by the YOLO sandbox profile ({}: {})",
+                            req.permission, pattern
+                        ));
                     }
                 }
+                Action::Ask => needs_ask = true,
                 Action::Allow => {}
             }
         }
@@ -303,6 +321,38 @@ impl PermissionBroker {
         }
         count
     }
+}
+
+fn yolo_action(permission: &str, pattern: &str) -> Action {
+    if permission == "external_directory"
+        || (matches!(permission, "read" | "edit") && is_sensitive_path(pattern))
+    {
+        Action::Deny
+    } else if matches!(
+        permission,
+        "bash" | "read" | "edit" | "grep" | "task" | "doom_loop"
+    ) {
+        Action::Allow
+    } else {
+        Action::Deny
+    }
+}
+
+pub fn is_sensitive_path(raw: &str) -> bool {
+    let components: Vec<&str> = raw.split(['/', '\\']).collect();
+    components.windows(2).any(|pair| {
+        matches!(pair, [".git", "config" | "config.worktree" | "hooks"])
+            || matches!(pair, [".cargo", "config" | "config.toml"])
+    }) || components.iter().any(|component| {
+        *component == ".env"
+            || component.ends_with(".env")
+            || (component.starts_with(".env.")
+                && !matches!(*component, ".env.example" | ".env.sample" | ".env.template"))
+            || matches!(
+                *component,
+                ".npmrc" | ".pypirc" | ".netrc" | ".git-credentials"
+            )
+    })
 }
 
 static BASH_ARITY: phf::Map<&'static str, usize> = phf_map! {

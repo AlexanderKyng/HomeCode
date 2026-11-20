@@ -82,6 +82,7 @@ impl Tool for ApplyPatchTool {
             match hunk {
                 Hunk::Add { path, contents } => {
                     let dst = ctx.resolve_path(&path);
+                    ctx.assert_yolo_path_allowed(&dst)?;
                     if let Err(err) = ctx.assert_in_workspace(&dst) {
                         ctx.ask_permission(
                             "external_directory",
@@ -107,6 +108,7 @@ impl Tool for ApplyPatchTool {
                 }
                 Hunk::Delete { path } => {
                     let src = ctx.resolve_path(&path);
+                    ctx.assert_yolo_path_allowed(&src)?;
                     let old = fs::read_to_string(&src)
                         .map_err(|e| format!("Cannot delete '{}': {e}", src.display()))?;
                     let diff = TextDiff::from_lines(old.as_str(), "")
@@ -129,10 +131,12 @@ impl Tool for ApplyPatchTool {
                     chunks,
                 } => {
                     let src = ctx.resolve_path(&path);
+                    ctx.assert_yolo_path_allowed(&src)?;
                     let dst = move_path
                         .as_deref()
                         .map(|p| ctx.resolve_path(p))
                         .unwrap_or_else(|| src.clone());
+                    ctx.assert_yolo_path_allowed(&dst)?;
                     let old = fs::read_to_string(&src)
                         .map_err(|e| format!("Cannot update '{}': {e}", src.display()))?;
                     let uses_crlf = old.contains("\r\n");

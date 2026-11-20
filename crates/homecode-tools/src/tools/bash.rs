@@ -39,7 +39,7 @@ impl Tool for BashTool {
     }
 
     fn description(&self) -> String {
-        "Execute a shell command in the workspace with permission checks. Set background=true for long-running work that should continue after this tool returns; the agent will resume when it exits.".to_string()
+        "Execute a shell command in the workspace. Linux commands run in a filesystem, process, network, and syscall sandbox. Set background=true for long-running work that should continue after this tool returns.".to_string()
     }
 
     fn parameters_schema(&self) -> Value {
@@ -65,6 +65,17 @@ impl Tool for BashTool {
             .as_deref()
             .map(|w| ctx.resolve_path(w))
             .unwrap_or_else(|| ctx.workspace_dir.clone());
+
+        #[cfg(target_os = "linux")]
+        {
+            let root = std::fs::canonicalize(&ctx.worktree)
+                .map_err(|error| format!("Cannot resolve sandbox workspace: {error}"))?;
+            let resolved_cwd = std::fs::canonicalize(&cwd)
+                .map_err(|error| format!("Cannot resolve Bash working directory: {error}"))?;
+            if !resolved_cwd.starts_with(&root) {
+                return Err("Linux Bash sandbox only permits working directories inside the project worktree".into());
+            }
+        }
 
         if let Err(err) = ctx.assert_in_workspace(&cwd) {
             ctx.ask_permission(
@@ -131,32 +142,53 @@ impl Tool for BashTool {
         };
 
         let timeout_ms = params.timeout.unwrap_or(DEFAULT_TIMEOUT_MS);
-        let shell_bin = std::env::var("SHELL")
-            .ok()
-            .filter(|s| !s.ends_with("fish") && !s.ends_with("nu") && !s.is_empty())
-            .unwrap_or_else(|| {
-                if cfg!(windows) {
-                    "cmd.exe".to_string()
-                } else {
-                    "/bin/bash".to_string()
-                }
-            });
+        #[cfg(target_os = "linux")]
+        let mut cmd = {
+            let helper = crate::sandbox::helper_path()?;
+            let mut command = Command::new(helper);
+            command.args(crate::sandbox::helper_args(
+                &ctx.worktree,
+                &cwd,
+                &params.command,
+            ));
+            command
+        };
 
-        let mut cmd = Command::new(&shell_bin);
-        if cfg!(windows) {
-            cmd.args(["/C", &params.command]);
-        } else {
-            cmd.args(["-c", &params.command]);
-        }
+        #[cfg(not(target_os = "linux"))]
+        let mut cmd = {
+            let shell_bin = std::env::var("SHELL")
+                .ok()
+                .filter(|s| !s.ends_with("fish") && !s.ends_with("nu") && !s.is_empty())
+                .unwrap_or_else(|| {
+                    if cfg!(windows) {
+                        "cmd.exe".to_string()
+                    } else {
+                        "/bin/bash".to_string()
+                    }
+                });
+            let mut command = Command::new(&shell_bin);
+            if cfg!(windows) {
+                command.args(["/C", &params.command]);
+            } else {
+                command.args(["-c", &params.command]);
+            }
+            command
+        };
         cmd.current_dir(&cwd)
             .stdin(Stdio::null())
             .stdout(if let Some((_, file)) = &background_log {
-                Stdio::from(file.try_clone().map_err(|e| format!("Failed to open background output: {e}"))?)
+                Stdio::from(
+                    file.try_clone()
+                        .map_err(|e| format!("Failed to open background output: {e}"))?,
+                )
             } else {
                 Stdio::piped()
             })
             .stderr(if let Some((_, file)) = &background_log {
-                Stdio::from(file.try_clone().map_err(|e| format!("Failed to open background output: {e}"))?)
+                Stdio::from(
+                    file.try_clone()
+                        .map_err(|e| format!("Failed to open background output: {e}"))?,
+                )
             } else {
                 Stdio::piped()
             })
@@ -164,7 +196,7 @@ impl Tool for BashTool {
 
         let mut child = cmd
             .spawn()
-            .map_err(|e| format!("Failed to spawn shell '{shell_bin}': {e}"))?;
+            .map_err(|e| format!("Failed to start sandboxed shell command: {e}"))?;
 
         if params.background {
             let task_id = id::ascending(Prefix::Job);
@@ -195,10 +227,23 @@ impl Tool for BashTool {
             });
             return Ok(ToolOutput {
                 title: params.description,
-                output: format!("Background task started: {task_id}\nOutput log: {}", background_log.as_ref().map(|(path, _)| path.display().to_string()).unwrap_or_default()),
+                output: format!(
+                    "Background task started: {task_id}\nOutput log: {}",
+                    background_log
+                        .as_ref()
+                        .map(|(path, _)| path.display().to_string())
+                        .unwrap_or_default()
+                ),
                 metadata: BTreeMap::from([
                     ("backgroundTaskId".into(), json!(task_id)),
-                    ("outputPath".into(), json!(background_log.as_ref().map(|(path, _)| path.display().to_string()))),
+                    (
+                        "outputPath".into(),
+                        json!(
+                            background_log
+                                .as_ref()
+                                .map(|(path, _)| path.display().to_string())
+                        ),
+                    ),
                 ]),
                 ..Default::default()
             });

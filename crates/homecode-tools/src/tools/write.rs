@@ -44,6 +44,7 @@ impl Tool for WriteTool {
         let params: WriteArgs =
             serde_json::from_value(args).map_err(|e| format!("Invalid write parameters: {e}"))?;
         let target = ctx.resolve_path(&params.file_path);
+        ctx.assert_yolo_path_allowed(&target)?;
 
         if let Err(err) = ctx.assert_in_workspace(&target) {
             ctx.ask_permission(

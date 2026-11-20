@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -181,6 +181,28 @@ impl ToolContext {
         } else {
             self.workspace_dir.join(p)
         }
+    }
+
+    pub fn assert_yolo_path_allowed(&self, target: &Path) -> Result<(), String> {
+        if !self.permissions.is_yolo() {
+            return Ok(());
+        }
+        let canonical = std::fs::canonicalize(target).unwrap_or_else(|_| {
+            target
+                .parent()
+                .and_then(|parent| std::fs::canonicalize(parent).ok())
+                .and_then(|parent| target.file_name().map(|name| parent.join(name)))
+                .unwrap_or_else(|| target.to_path_buf())
+        });
+        if homecode_core::permission::is_sensitive_path(&target.to_string_lossy())
+            || homecode_core::permission::is_sensitive_path(&canonical.to_string_lossy())
+        {
+            return Err(format!(
+                "YOLO mode does not permit access to sensitive file '{}'",
+                target.display()
+            ));
+        }
+        Ok(())
     }
 
     pub fn assert_in_workspace(&self, target: &PathBuf) -> Result<(), String> {

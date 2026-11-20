@@ -23,8 +23,13 @@ struct Cli {
     #[arg(short = 'd', long, global = true)]
     dir: Option<PathBuf>,
 
-    /// Auto-approve permission prompts (dangerous!)
-    #[arg(long, global = true, default_value_t = false)]
+    /// YOLO mode: auto-approve prompts while keeping the operating-system sandbox enabled
+    #[arg(
+        long = "yolo",
+        visible_alias = "dangerously-skip-permissions",
+        global = true,
+        default_value_t = false
+    )]
     dangerously_skip_permissions: bool,
 
     /// Print structured logs to stderr
