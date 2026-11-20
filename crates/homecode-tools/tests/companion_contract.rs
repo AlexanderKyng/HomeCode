@@ -49,7 +49,7 @@ fn make_ctx(dir: &std::path::Path, companions: Companions) -> ToolContext {
 }
 
 #[tokio::test]
-async fn homemem_real_binary_daemon_and_cli_contract() {
+async fn homemem_real_binary_daemon_contract() {
     let candidates = [
         "/mnt/Core/Projects/homemem/target/release/homemem",
         "/mnt/Core/Projects/HomeCode/packages/homecode/dist/homecode-linux-x64/bin/homemem",

@@ -31,7 +31,7 @@
   - Domain errors (`ok: false`) MUST propagate as errors and MUST NOT silently re-run via CLI.
 - **Portable CLI fallback** (only when Unix socket transport is unavailable):
   - `homemem memory --database <db>` reading single JSON request from `stdin`, auto-mapping `scope -> wing`, `topic -> room`, and `subtool` (`policy_evaluate -> policy_check`).
-  - This one-shot interface supports explicit memory and policy/skill queries. The full daemon API requires the native socket; HomeCode returns an explicit transport error if that daemon cannot be started instead of routing through MCP.
+  - HomeCode maps the remaining native operations to HomeMem's `version`, `shadow`, `compile`, `delete`, and `expire` CLI commands. Observation traces are written to a mode-0600 temporary JSONL file and removed after the command. No MCP server is used by this fallback.
 
 ## 2. HomeGrep (`homegrep-mcp` / `homegrep`)
 
