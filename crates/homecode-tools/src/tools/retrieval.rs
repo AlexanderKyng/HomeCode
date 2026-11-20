@@ -160,8 +160,7 @@ impl Tool for WebSearchTool {
     }
 
     fn description(&self) -> String {
-        "Search the web using local SearXNG (default) + GitHub/StackExchange federated RRF ranking."
-            .to_string()
+        "Search the web with local SearXNG first and EXA as an API-key-based fallback.".to_string()
     }
 
     fn parameters_schema(&self) -> Value {
@@ -189,7 +188,19 @@ impl Tool for WebSearchTool {
         .await?;
 
         let limit = params.num_results.unwrap_or(8).clamp(1, 50);
-        let hits = federated_search(&self.http, &params.query, limit).await;
+        let searxng_url = std::env::var("SEARXNG_BASE_URL")
+            .or_else(|_| std::env::var("SEARXNG_URL"))
+            .unwrap_or_else(|_| "http://localhost:8899".to_string());
+        let exa_api_key = std::env::var("EXA_API_KEY").ok();
+        let (hits, provider) = search_web(
+            &self.http,
+            &searxng_url,
+            "https://api.exa.ai/search",
+            exa_api_key.as_deref(),
+            &params.query,
+            limit,
+        )
+        .await?;
         let max_chars = params.context_max_characters.unwrap_or(10_000);
 
         let mut out = format_search_hits(&hits);
@@ -200,6 +211,7 @@ impl Tool for WebSearchTool {
         Ok(ToolOutput {
             title: format!("WebSearch: {}", params.query),
             output: out,
+            metadata: BTreeMap::from([("provider".into(), json!(provider))]),
             ..Default::default()
         })
     }
@@ -270,9 +282,9 @@ struct SearchHit {
 }
 
 async fn federated_search(http: &Client, query: &str, limit: usize) -> Vec<SearchHit> {
-    let searxng_url =
-        std::env::var("SEARXNG_URL").unwrap_or_else(|_| "http://localhost:8899".to_string());
-
+    let searxng_url = std::env::var("SEARXNG_BASE_URL")
+        .or_else(|_| std::env::var("SEARXNG_URL"))
+        .unwrap_or_else(|_| "http://localhost:8899".to_string());
     let (searx_res, gh_res, se_res) = tokio::join!(
         search_searxng(http, &searxng_url, query),
         search_github(http, query),
@@ -280,7 +292,7 @@ async fn federated_search(http: &Client, query: &str, limit: usize) -> Vec<Searc
     );
 
     let mut by_url: HashMap<String, SearchHit> = HashMap::new();
-    for list in [searx_res, gh_res, se_res] {
+    for list in [searx_res.unwrap_or_default(), gh_res, se_res] {
         for (rank, item) in list.into_iter().enumerate() {
             let rrf = 1.0 / (60.0 + rank as f64 + 1.0);
             by_url
@@ -305,20 +317,48 @@ async fn federated_search(http: &Client, query: &str, limit: usize) -> Vec<Searc
     merged
 }
 
-async fn search_searxng(http: &Client, base: &str, query: &str) -> Vec<SearchHit> {
+async fn search_web(
+    http: &Client,
+    searxng_url: &str,
+    exa_url: &str,
+    exa_api_key: Option<&str>,
+    query: &str,
+    limit: usize,
+) -> Result<(Vec<SearchHit>, &'static str), String> {
+    match search_searxng(http, searxng_url, query).await {
+        Ok(hits) if !hits.is_empty() => {
+            return Ok((hits.into_iter().take(limit).collect(), "searxng"));
+        }
+        Ok(_) => {}
+        Err(_) => {}
+    }
+
+    let api_key = exa_api_key
+        .filter(|key| !key.trim().is_empty())
+        .ok_or_else(|| {
+            "SearXNG is unavailable or returned no results and EXA_API_KEY is not configured"
+                .to_string()
+        })?;
+    let hits = search_exa(http, exa_url, api_key, query, limit).await?;
+    Ok((hits, "exa"))
+}
+
+async fn search_searxng(http: &Client, base: &str, query: &str) -> Result<Vec<SearchHit>, String> {
     let url = format!("{}/search", base.trim_end_matches('/'));
-    let Ok(resp) = http
+    let resp = http
         .get(&url)
         .query(&[("q", query), ("format", "json")])
         .send()
         .await
-    else {
-        return Vec::new();
-    };
-    let Ok(val) = resp.json::<Value>().await else {
-        return Vec::new();
-    };
-    val.get("results")
+        .map_err(|e| format!("SearXNG request failed: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("SearXNG returned an HTTP error: {e}"))?;
+    let val = resp
+        .json::<Value>()
+        .await
+        .map_err(|e| format!("SearXNG returned invalid JSON: {e}"))?;
+    Ok(val
+        .get("results")
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
@@ -337,7 +377,52 @@ async fn search_searxng(http: &Client, base: &str, query: &str) -> Vec<SearchHit
                 .take(10)
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default())
+}
+
+async fn search_exa(
+    http: &Client,
+    endpoint: &str,
+    api_key: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<SearchHit>, String> {
+    let resp = http
+        .post(endpoint)
+        .header("x-api-key", api_key)
+        .json(&json!({ "query": query, "type": "auto", "numResults": limit }))
+        .send()
+        .await
+        .map_err(|e| format!("EXA request failed: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("EXA returned an HTTP error: {e}"))?;
+    let val = resp
+        .json::<Value>()
+        .await
+        .map_err(|e| format!("EXA returned invalid JSON: {e}"))?;
+    Ok(val
+        .get("results")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|r| {
+                    Some(SearchHit {
+                        title: r.get("title")?.as_str()?.to_string(),
+                        url: r.get("url")?.as_str()?.to_string(),
+                        snippet: r
+                            .get("highlights")
+                            .and_then(Value::as_array)
+                            .and_then(|items| items.iter().filter_map(Value::as_str).next())
+                            .or_else(|| r.get("text").and_then(Value::as_str))
+                            .unwrap_or("")
+                            .to_string(),
+                        score: 0.0,
+                    })
+                })
+                .take(limit)
+                .collect()
+        })
+        .unwrap_or_default())
 }
 
 async fn search_github(http: &Client, query: &str) -> Vec<SearchHit> {
@@ -551,4 +636,126 @@ fn highlight_passages(text: &str, query: &str, top_k: usize) -> String {
         .map(|i| chunks[i])
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    use super::*;
+
+    async fn mock_server(
+        status: &'static str,
+        body: &'static str,
+    ) -> (String, tokio::task::JoinHandle<String>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock HTTP server");
+        let address = listener.local_addr().expect("mock server address");
+        let task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept request");
+            let mut reader = BufReader::new(stream);
+            let mut request = String::new();
+            loop {
+                let mut line = String::new();
+                reader
+                    .read_line(&mut line)
+                    .await
+                    .expect("read request line");
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+                request.push_str(&line);
+            }
+            let mut stream = reader.into_inner();
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream
+                .write_all(response.as_bytes())
+                .await
+                .expect("write mock response");
+            request
+        });
+        (format!("http://{address}"), task)
+    }
+
+    #[tokio::test]
+    async fn web_search_uses_searxng_before_exa() {
+        let (searxng, searx_task) = mock_server(
+            "200 OK",
+            r#"{"results":[{"title":"Rust","url":"https://www.rust-lang.org/","content":"Systems language"}]}"#,
+        )
+        .await;
+
+        let (hits, provider) = search_web(
+            &Client::new(),
+            &searxng,
+            "http://127.0.0.1:1/search",
+            Some("test-key"),
+            "Rust",
+            5,
+        )
+        .await
+        .expect("SearXNG search");
+
+        assert_eq!(provider, "searxng");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "Rust");
+        let request = searx_task.await.expect("SearXNG mock task");
+        assert!(request.starts_with("GET /search?"));
+    }
+
+    #[tokio::test]
+    async fn web_search_falls_back_to_exa_when_searxng_fails() {
+        let (searxng, searx_task) = mock_server("503 Service Unavailable", "{}").await;
+        let (exa, exa_task) = mock_server(
+            "200 OK",
+            r#"{"results":[{"title":"Rust documentation","url":"https://doc.rust-lang.org/","highlights":["Rust language documentation"]}]}"#,
+        )
+        .await;
+
+        let (hits, provider) = search_web(
+            &Client::new(),
+            &searxng,
+            &exa,
+            Some("test-key"),
+            "Rust docs",
+            5,
+        )
+        .await
+        .expect("EXA fallback search");
+
+        assert_eq!(provider, "exa");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].snippet, "Rust language documentation");
+        assert!(
+            searx_task
+                .await
+                .expect("SearXNG mock task")
+                .starts_with("GET /search?")
+        );
+        let request = exa_task.await.expect("EXA mock task");
+        assert!(request.contains("x-api-key: test-key"));
+        assert!(request.starts_with("POST / HTTP/1.1"));
+    }
+
+    #[tokio::test]
+    async fn web_search_reports_missing_exa_key_after_empty_searxng_results() {
+        let (searxng, searx_task) = mock_server("200 OK", r#"{"results":[]}"#).await;
+        let error = search_web(
+            &Client::new(),
+            &searxng,
+            "http://127.0.0.1:1/search",
+            None,
+            "Rust docs",
+            5,
+        )
+        .await
+        .expect_err("missing EXA key should be visible");
+
+        assert!(error.contains("EXA_API_KEY is not configured"));
+        searx_task.await.expect("SearXNG mock task");
+    }
 }
