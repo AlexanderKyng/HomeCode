@@ -11,6 +11,31 @@ use url::Url;
 
 use crate::tool::{Tool, ToolContext, ToolOutput};
 
+const MAX_SEARCH_JSON_BYTES: usize = 2 * 1024 * 1024;
+
+async fn bounded_json(resp: reqwest::Response) -> Result<Value, String> {
+    if resp
+        .content_length()
+        .is_some_and(|n| n > MAX_SEARCH_JSON_BYTES as u64)
+    {
+        return Err("Search provider response exceeded the 2 MiB limit".into());
+    }
+    let mut response = resp;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| format!("Failed reading search response: {e}"))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > MAX_SEARCH_JSON_BYTES {
+            return Err("Search provider response exceeded the 2 MiB limit".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes)
+        .map_err(|e| format!("Search provider returned invalid JSON: {e}"))
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WebFetchArgs {
@@ -274,11 +299,11 @@ impl Tool for CodeSearchTool {
 }
 
 #[derive(Debug, Clone)]
-struct SearchHit {
-    title: String,
-    url: String,
-    snippet: String,
-    score: f64,
+pub(crate) struct SearchHit {
+    pub(crate) title: String,
+    pub(crate) url: String,
+    pub(crate) snippet: String,
+    pub(crate) score: f64,
 }
 
 async fn federated_search(http: &Client, query: &str, limit: usize) -> Vec<SearchHit> {
@@ -292,7 +317,11 @@ async fn federated_search(http: &Client, query: &str, limit: usize) -> Vec<Searc
     );
 
     let mut by_url: HashMap<String, SearchHit> = HashMap::new();
-    for list in [searx_res.unwrap_or_default(), gh_res, se_res] {
+    for list in [
+        searx_res.unwrap_or_default(),
+        gh_res.unwrap_or_default(),
+        se_res.unwrap_or_default(),
+    ] {
         for (rank, item) in list.into_iter().enumerate() {
             let rrf = 1.0 / (60.0 + rank as f64 + 1.0);
             by_url
@@ -343,7 +372,11 @@ async fn search_web(
     Ok((hits, "exa"))
 }
 
-async fn search_searxng(http: &Client, base: &str, query: &str) -> Result<Vec<SearchHit>, String> {
+pub(crate) async fn search_searxng(
+    http: &Client,
+    base: &str,
+    query: &str,
+) -> Result<Vec<SearchHit>, String> {
     let url = format!("{}/search", base.trim_end_matches('/'));
     let resp = http
         .get(&url)
@@ -353,8 +386,7 @@ async fn search_searxng(http: &Client, base: &str, query: &str) -> Result<Vec<Se
         .map_err(|e| format!("SearXNG request failed: {e}"))?
         .error_for_status()
         .map_err(|e| format!("SearXNG returned an HTTP error: {e}"))?;
-    let val = resp
-        .json::<Value>()
+    let val = bounded_json(resp)
         .await
         .map_err(|e| format!("SearXNG returned invalid JSON: {e}"))?;
     Ok(val
@@ -380,7 +412,7 @@ async fn search_searxng(http: &Client, base: &str, query: &str) -> Result<Vec<Se
         .unwrap_or_default())
 }
 
-async fn search_exa(
+pub(crate) async fn search_exa(
     http: &Client,
     endpoint: &str,
     api_key: &str,
@@ -396,8 +428,7 @@ async fn search_exa(
         .map_err(|e| format!("EXA request failed: {e}"))?
         .error_for_status()
         .map_err(|e| format!("EXA returned an HTTP error: {e}"))?;
-    let val = resp
-        .json::<Value>()
+    let val = bounded_json(resp)
         .await
         .map_err(|e| format!("EXA returned invalid JSON: {e}"))?;
     Ok(val
@@ -425,20 +456,19 @@ async fn search_exa(
         .unwrap_or_default())
 }
 
-async fn search_github(http: &Client, query: &str) -> Vec<SearchHit> {
-    let Ok(resp) = http
+pub(crate) async fn search_github(http: &Client, query: &str) -> Result<Vec<SearchHit>, String> {
+    let resp = http
         .get("https://api.github.com/search/repositories")
         .header("User-Agent", "homecode-rust")
         .query(&[("q", query), ("per_page", "5")])
         .send()
         .await
-    else {
-        return Vec::new();
-    };
-    let Ok(val) = resp.json::<Value>().await else {
-        return Vec::new();
-    };
-    val.get("items")
+        .map_err(|e| format!("GitHub search request failed: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("GitHub search returned an HTTP error: {e}"))?;
+    let val = bounded_json(resp).await?;
+    Ok(val
+        .get("items")
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
@@ -456,23 +486,25 @@ async fn search_github(http: &Client, query: &str) -> Vec<SearchHit> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
-async fn search_stackexchange(http: &Client, query: &str) -> Vec<SearchHit> {
-    let Ok(resp) = http
+pub(crate) async fn search_stackexchange(
+    http: &Client,
+    query: &str,
+) -> Result<Vec<SearchHit>, String> {
+    let resp = http
         .get("https://api.stackexchange.com/2.3/search/advanced")
         .header("User-Agent", "homecode-rust")
         .query(&[("q", query), ("site", "stackoverflow"), ("pagesize", "5")])
         .send()
         .await
-    else {
-        return Vec::new();
-    };
-    let Ok(val) = resp.json::<Value>().await else {
-        return Vec::new();
-    };
-    val.get("items")
+        .map_err(|e| format!("StackExchange search request failed: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("StackExchange search returned an HTTP error: {e}"))?;
+    let val = bounded_json(resp).await?;
+    Ok(val
+        .get("items")
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
@@ -486,7 +518,7 @@ async fn search_stackexchange(http: &Client, query: &str) -> Vec<SearchHit> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
 fn format_search_hits(hits: &[SearchHit]) -> String {
