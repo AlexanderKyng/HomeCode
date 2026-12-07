@@ -83,6 +83,39 @@ struct CompletionTokensDetails {
     reasoning_tokens: u64,
 }
 
+/// Materialize buffered tool-call deltas into events. Malformed calls are
+/// never dropped (P0-3): dropping corrupts the dialogue invisibly and teaches
+/// the model to abandon calls. A call without a name surfaces as an "unknown
+/// tool" error in the engine; invalid JSON arguments are preserved verbatim as
+/// a string so the tool layer rejects them with a visible `role:"tool"` error
+/// the model can fix on the next turn.
+fn finalize_pending_tools(
+    pending_tools: BTreeMap<usize, (String, String, String)>,
+    complete_tool_turn: bool,
+) -> Vec<LlmEvent> {
+    let mut events = Vec::new();
+    if !complete_tool_turn {
+        return events;
+    }
+    for (_, (id, name, args_raw)) in pending_tools {
+        let call_id = if id.is_empty() {
+            homecode_core::id::ascending(homecode_core::id::Prefix::Tool)
+        } else {
+            id
+        };
+        let arguments = match serde_json::from_str::<Value>(&args_raw) {
+            Ok(arguments) => arguments,
+            Err(_) => Value::String(args_raw),
+        };
+        events.push(LlmEvent::ToolCall {
+            id: call_id,
+            name,
+            arguments,
+        });
+    }
+    events
+}
+
 pub async fn stream(
     http: &Client,
     slots: &SlotManager,
@@ -329,30 +362,12 @@ pub async fn stream(
     }
 
     let complete_tool_turn = finish_reason == "tool_calls" || saw_tool_call;
-    for (_, (id, name, args_raw)) in pending_tools {
-        if !complete_tool_turn {
-            continue;
+    for event in finalize_pending_tools(pending_tools, complete_tool_turn) {
+        if matches!(event, LlmEvent::ToolCall { .. }) {
+            saw_tool_call = true;
+            finish_reason = "tool-calls".to_string();
         }
-        if name.is_empty() {
-            continue;
-        }
-        let Ok(arguments) = serde_json::from_str::<Value>(&args_raw) else {
-            continue;
-        };
-        let call_id = if id.is_empty() {
-            homecode_core::id::ascending(homecode_core::id::Prefix::Tool)
-        } else {
-            id
-        };
-        saw_tool_call = true;
-        finish_reason = "tool-calls".to_string();
-        let _ = tx
-            .send(LlmEvent::ToolCall {
-                id: call_id,
-                name,
-                arguments,
-            })
-            .await;
+        let _ = tx.send(event).await;
     }
 
     if saw_tool_call || finish_reason == "tool_calls" {
@@ -527,4 +542,67 @@ pub fn lower_messages(
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn pending(
+        index: usize,
+        id: &str,
+        name: &str,
+        args: &str,
+    ) -> BTreeMap<usize, (String, String, String)> {
+        let mut map = BTreeMap::new();
+        map.insert(index, (id.to_string(), name.to_string(), args.to_string()));
+        map
+    }
+
+    #[test]
+    fn valid_tool_calls_pass_through() {
+        let events =
+            finalize_pending_tools(pending(0, "call_1", "read", r#"{"filePath":"a.rs"}"#), true);
+        assert_eq!(events.len(), 1);
+        let LlmEvent::ToolCall {
+            id,
+            name,
+            arguments,
+        } = &events[0]
+        else {
+            panic!("expected ToolCall");
+        };
+        assert_eq!(id, "call_1");
+        assert_eq!(name, "read");
+        assert_eq!(arguments["filePath"], "a.rs");
+    }
+
+    #[test]
+    fn invalid_json_arguments_are_surfaced_verbatim_not_dropped() {
+        // P0-3: the call must reach the engine so it fails with a visible
+        // role:"tool" error instead of vanishing from the trajectory.
+        let raw = r#"{"filePath": "a.rs" "#; // truncated JSON
+        let events = finalize_pending_tools(pending(0, "call_1", "edit", raw), true);
+        assert_eq!(events.len(), 1);
+        let LlmEvent::ToolCall { arguments, .. } = &events[0] else {
+            panic!("expected ToolCall");
+        };
+        assert_eq!(arguments, &Value::String(raw.to_string()));
+    }
+
+    #[test]
+    fn unnamed_calls_get_a_synthetic_id_and_stay_visible() {
+        let events = finalize_pending_tools(pending(0, "", "", "{}"), true);
+        assert_eq!(events.len(), 1);
+        let LlmEvent::ToolCall { id, .. } = &events[0] else {
+            panic!("expected ToolCall");
+        };
+        assert!(id.starts_with("tool_"), "synthetic id, got {id}");
+    }
+
+    #[test]
+    fn incomplete_turns_emit_nothing() {
+        assert!(finalize_pending_tools(pending(0, "call_1", "read", "{}"), false).is_empty());
+    }
 }

@@ -1,9 +1,9 @@
+use std::collections::BTreeSet;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::collections::BTreeSet;
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -27,8 +27,7 @@ use homecode_core::skill::SkillRegistry;
 use homecode_llm::{LlmClient, LlmEvent, LlmRequest, ToolChoice, ToolSpec};
 use homecode_storage::Store;
 use homecode_tools::{
-    Companions, QuestionBroker, TaskRunner, Tool, ToolContext, ToolOutput, ToolRegistry,
-    tools::mcp,
+    Companions, QuestionBroker, TaskRunner, Tool, ToolContext, ToolOutput, ToolRegistry, tools::mcp,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -43,8 +42,21 @@ fn collect_background_tasks(
     let mut completed = Vec::new();
     loop {
         match events.try_recv() {
-            Ok(BusEvent::BackgroundTaskStarted { session_id: sid, task_id, .. }) if sid == session_id => { active.insert(task_id); }
-            Ok(BusEvent::BackgroundTaskCompleted { session_id: sid, task_id, description, output_path, output_tail, exit_code }) if sid == session_id => {
+            Ok(BusEvent::BackgroundTaskStarted {
+                session_id: sid,
+                task_id,
+                ..
+            }) if sid == session_id => {
+                active.insert(task_id);
+            }
+            Ok(BusEvent::BackgroundTaskCompleted {
+                session_id: sid,
+                task_id,
+                description,
+                output_path,
+                output_tail,
+                exit_code,
+            }) if sid == session_id => {
                 active.remove(&task_id);
                 completed.push(format!("{description} (task {task_id}, exit code {}, log: {output_path})\nLast output:\n{output_tail}", exit_code.map_or_else(|| "unknown".to_string(), |code| code.to_string())));
             }
@@ -56,7 +68,6 @@ fn collect_background_tasks(
     }
     (active, completed)
 }
-
 
 #[derive(Clone)]
 pub struct SessionEngine {
@@ -321,7 +332,13 @@ impl SessionEngine {
         let background_follow_up = if run_result.is_ok() {
             let (active, completed) = collect_background_tasks(&mut task_events, session_id);
             if !active.is_empty() {
-                Some((active, completed, task_events, session.agent.clone(), session.model.clone()))
+                Some((
+                    active,
+                    completed,
+                    task_events,
+                    session.agent.clone(),
+                    session.model.clone(),
+                ))
             } else {
                 None
             }
@@ -351,8 +368,21 @@ impl SessionEngine {
                 let mut active = active;
                 while !active.is_empty() {
                     match task_events.recv().await {
-                        Ok(BusEvent::BackgroundTaskStarted { session_id: sid, task_id, .. }) if sid == session_id => { active.insert(task_id); }
-                        Ok(BusEvent::BackgroundTaskCompleted { session_id: sid, task_id, description, output_path, output_tail, exit_code }) if sid == session_id => {
+                        Ok(BusEvent::BackgroundTaskStarted {
+                            session_id: sid,
+                            task_id,
+                            ..
+                        }) if sid == session_id => {
+                            active.insert(task_id);
+                        }
+                        Ok(BusEvent::BackgroundTaskCompleted {
+                            session_id: sid,
+                            task_id,
+                            description,
+                            output_path,
+                            output_tail,
+                            exit_code,
+                        }) if sid == session_id => {
                             active.remove(&task_id);
                             completed.push(format!("{description} (task {task_id}, exit code {}, log: {output_path})\nLast output:\n{output_tail}", exit_code.map_or_else(|| "unknown".to_string(), |code| code.to_string())));
                         }
@@ -588,6 +618,7 @@ impl SessionEngine {
                 stream_error = None;
                 let mut rx = self.llm.stream(base_req.clone());
                 let mut produced_any = false;
+                let idle_timeout = stream_idle_timeout();
 
                 loop {
                     if cancel_flag.load(Ordering::SeqCst) {
@@ -596,6 +627,15 @@ impl SessionEngine {
                     let next_ev = tokio::select! {
                         biased;
                         _ = cancel_notify.notified() => break,
+                        // Fresh sleep each iteration: the timeout bounds the
+                        // gap between events, not the whole stream.
+                        _ = tokio::time::sleep(idle_timeout) => {
+                            stream_error = Some(format!(
+                                "stream idle timeout: no LLM event for {} s",
+                                idle_timeout.as_secs()
+                            ));
+                            break;
+                        }
                         ev = rx.recv() => ev,
                     };
                     let Some(ev) = next_ev else {
@@ -1398,7 +1438,22 @@ fn is_transient_llm_error(err: &str) -> bool {
         || lower.contains("http 503")
         || lower.contains("http 504")
         || lower.contains("timeout")
+        || lower.contains("timed out")
         || lower.contains("temporarily")
+}
+
+/// Watchdog for silent LLM streams (P0-1): resets on every event, so it bounds
+/// the silence between two events, not the total step duration. A stream that
+/// emits nothing for this long is treated as a transient error and retried.
+/// Override with `HOMECODE_STREAM_IDLE_TIMEOUT_SECS`.
+fn stream_idle_timeout() -> std::time::Duration {
+    const DEFAULT_SECS: u64 = 300;
+    let secs = std::env::var("HOMECODE_STREAM_IDLE_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(DEFAULT_SECS);
+    std::time::Duration::from_secs(secs)
 }
 
 fn record_file_diffs(

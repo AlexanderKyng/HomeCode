@@ -6,7 +6,7 @@ use homecode_core::agent::AgentRegistry;
 use homecode_core::bus::Bus;
 use homecode_core::config::{CompanionConfig, Config};
 use homecode_core::paths::AppPaths;
-use homecode_core::permission::PermissionBroker;
+use homecode_core::permission::{Action, PermissionBroker, Rule};
 use homecode_core::skill::SkillRegistry;
 use homecode_storage::Store;
 use homecode_tools::tools::grep::GrepTool;
@@ -14,7 +14,7 @@ use homecode_tools::{Companions, QuestionBroker, Tool, ToolContext, ToolRegistry
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
-fn make_ctx(dir: &std::path::Path, companions: Companions) -> ToolContext {
+fn make_ctx(dir: &std::path::Path, companions: Companions, yolo: bool) -> ToolContext {
     let paths = AppPaths {
         data: dir.join("data"),
         config: dir.join("cfg"),
@@ -38,7 +38,7 @@ fn make_ctx(dir: &std::path::Path, companions: Companions) -> ToolContext {
         agents: Arc::new(AgentRegistry::build(&cfg, dir, &[])),
         skills: Arc::new(SkillRegistry::default()),
         ruleset: Vec::new(),
-        permissions: PermissionBroker::new(bus.clone(), true),
+        permissions: PermissionBroker::new(bus.clone(), yolo),
         questions: QuestionBroker::new(bus.clone()),
         bus,
         store: Store::open_in_memory().expect("in-memory sqlite"),
@@ -81,7 +81,7 @@ async fn homemem_real_binary_daemon_contract() {
 
     let companions = Companions::detect(Some(&hm_cfg), None, tmp.path());
     assert!(companions.homemem.is_available());
-    let ctx = make_ctx(tmp.path(), companions.clone());
+    let ctx = make_ctx(tmp.path(), companions.clone(), true);
     let registry = ToolRegistry::with_builtins(&companions, false);
     let mem_tool = registry
         .get("memory")
@@ -405,7 +405,16 @@ for raw in sys.stdin:
     assert!(companions.homegrep.is_available());
     assert!(companions.homegrep.uses_homegrep_mcp_stdio());
 
-    let ctx = make_ctx(tmp.path(), companions);
+    // Non-YOLO context: YOLO forces grep to built-in exact mode (sandbox
+    // commit 10c28c5), but this test exercises the HomeGrep MCP stdio
+    // contract. An explicit allow rule keeps the grep permission ask from
+    // blocking (the default action for an unlisted permission is Ask).
+    let mut ctx = make_ctx(tmp.path(), companions, false);
+    ctx.ruleset = vec![Rule {
+        permission: "grep".into(),
+        pattern: "*".into(),
+        action: Action::Allow,
+    }];
     let grep = GrepTool;
 
     // 1. hybrid search routes through persistent `homegrep-mcp` `search_files`
@@ -452,7 +461,7 @@ for raw in sys.stdin:
     };
     let disabled_companions = Companions::detect(None, Some(&disabled_cfg), tmp.path());
     assert!(!disabled_companions.homegrep.is_available());
-    let disabled_ctx = make_ctx(tmp.path(), disabled_companions);
+    let disabled_ctx = make_ctx(tmp.path(), disabled_companions, true);
     let exact_res = grep
         .execute(
             json!({ "query": "compute_widget", "mode": "hybrid" }),

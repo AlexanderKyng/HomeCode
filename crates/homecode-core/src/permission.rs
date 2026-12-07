@@ -328,12 +328,12 @@ fn yolo_action(permission: &str, pattern: &str) -> Action {
         || (matches!(permission, "read" | "edit") && is_sensitive_path(pattern))
     {
         Action::Deny
-    } else if matches!(
-        permission,
-        "bash" | "read" | "edit" | "grep" | "task" | "doom_loop"
-    ) {
+    } else if matches!(permission, "bash" | "read" | "edit" | "grep" | "task") {
         Action::Allow
     } else {
+        // `doom_loop` deliberately falls through to Deny (P0-4): auto-approving
+        // it in YOLO let three identical consecutive calls run to the step
+        // budget. A deny surfaces a visible tool error and breaks the loop.
         Action::Deny
     }
 }
@@ -425,6 +425,17 @@ mod tests {
             Action::Allow
         );
         assert_eq!(evaluate("read", ".env", &rules).action, Action::Ask);
+    }
+
+    #[test]
+    fn yolo_denies_doom_loop_and_external_directories() {
+        // P0-4: YOLO must not auto-approve doom-loop detection, or three
+        // identical consecutive tool calls run to the step budget in
+        // unattended sessions.
+        assert_eq!(yolo_action("doom_loop", "*"), Action::Deny);
+        assert_eq!(yolo_action("external_directory", "/tmp"), Action::Deny);
+        assert_eq!(yolo_action("bash", "cargo test"), Action::Allow);
+        assert_eq!(yolo_action("read", "src/main.rs"), Action::Allow);
     }
 
     #[test]

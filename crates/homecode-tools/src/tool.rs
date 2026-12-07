@@ -51,13 +51,43 @@ type PendingQuestions = Arc<Mutex<HashMap<String, (String, oneshot::Sender<Value
 pub struct QuestionBroker {
     bus: Bus,
     pending: PendingQuestions,
+    timeout: std::time::Duration,
+}
+
+/// How long `question` waits for a human answer before giving up (P0-2).
+/// Headless flows (run/serve/acp) never resolve questions; without this bound
+/// a single `question` call freezes the whole session, even under `--yolo`.
+/// Override with `HOMECODE_QUESTION_TIMEOUT_SECS`.
+fn question_timeout() -> std::time::Duration {
+    const DEFAULT_SECS: u64 = 180;
+    let secs = std::env::var("HOMECODE_QUESTION_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(DEFAULT_SECS);
+    std::time::Duration::from_secs(secs)
+}
+
+/// Structured default returned when no human answers: the tool result stays
+/// visible in the trajectory and tells the model how to proceed.
+fn unanswered(reason: &str) -> Value {
+    serde_json::json!({
+        "status": "unanswered",
+        "reason": reason,
+        "note": "No human answer is available (headless run or timeout). Proceed with your best judgment; do not repeat the question.",
+    })
 }
 
 impl QuestionBroker {
     pub fn new(bus: Bus) -> Self {
+        Self::with_timeout(bus, question_timeout())
+    }
+
+    pub fn with_timeout(bus: Bus, timeout: std::time::Duration) -> Self {
         Self {
             bus,
             pending: Arc::new(Mutex::new(HashMap::new())),
+            timeout,
         }
     }
 
@@ -72,14 +102,26 @@ impl QuestionBroker {
             session_id: session_id.to_string(),
             questions,
         });
-        let answers = rx
-            .await
-            .map_err(|_| "Question was cancelled or rejected".to_string())?;
-        self.bus.publish(BusEvent::QuestionReplied {
-            session_id: session_id.to_string(),
-            request_id: id,
-            answers: answers.clone(),
-        });
+        // Bounded wait: an unanswered question must degrade into a visible
+        // "unanswered" tool result, never a blocked session.
+        let waited = tokio::time::timeout(self.timeout, rx).await;
+        let answers = match waited {
+            Ok(Ok(answers)) => {
+                self.bus.publish(BusEvent::QuestionReplied {
+                    session_id: session_id.to_string(),
+                    request_id: id,
+                    answers: answers.clone(),
+                });
+                answers
+            }
+            Ok(Err(_)) => unanswered("Question was cancelled or rejected"),
+            Err(_) => {
+                if let Ok(mut map) = self.pending.lock() {
+                    map.remove(&id);
+                }
+                unanswered("No answer within the timeout; no interactive user is available")
+            }
+        };
         Ok(answers)
     }
 
@@ -226,4 +268,47 @@ pub trait Tool: Send + Sync {
     fn description(&self) -> String;
     fn parameters_schema(&self) -> Value;
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn question_times_out_to_visible_unanswered_result() {
+        // P0-2: in headless runs nobody resolves questions; the ask must
+        // degrade to a structured "unanswered" result instead of hanging.
+        let bus = Bus::new(8);
+        let broker = QuestionBroker::with_timeout(bus, std::time::Duration::from_millis(25));
+        let answers = broker
+            .ask("ses_test", serde_json::json!([{ "question": "Proceed?" }]))
+            .await
+            .expect("unanswered result, not an error");
+        assert_eq!(answers["status"], "unanswered");
+        assert!(answers["reason"].as_str().is_some_and(|r| !r.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn question_forwards_resolved_answers() {
+        let bus = Bus::new(8);
+        let broker = QuestionBroker::with_timeout(bus, std::time::Duration::from_secs(60));
+        let handle = broker.clone();
+        let task = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            let pending = handle.pending.lock().expect("pending map");
+            let (id, _) = pending
+                .iter()
+                .next()
+                .map(|(k, v)| (k.clone(), (v.0.clone(), ())))
+                .expect("a pending question");
+            drop(pending);
+            assert!(handle.resolve(&id, serde_json::json!({ "answers": ["yes"] })));
+        });
+        let answers = broker
+            .ask("ses_test", serde_json::json!([{ "question": "Proceed?" }]))
+            .await
+            .expect("resolved answer");
+        assert_eq!(answers["answers"][0], "yes");
+        task.await.expect("resolver task");
+    }
 }

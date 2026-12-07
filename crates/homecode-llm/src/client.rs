@@ -15,10 +15,25 @@ pub struct LlmClient {
     slots: SlotManager,
 }
 
+/// Per-read HTTP timeout for LLM requests (SSE included): a stream that stops
+/// delivering bytes for this long is a dead stream, not a slow model.
+/// Without it a stalled endpoint freezes the session loop indefinitely
+/// (P0-1). Override with `HOMECODE_HTTP_READ_TIMEOUT_SECS`.
+fn http_read_timeout() -> Duration {
+    const DEFAULT_SECS: u64 = 300;
+    let secs = std::env::var("HOMECODE_HTTP_READ_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(DEFAULT_SECS);
+    Duration::from_secs(secs)
+}
+
 impl LlmClient {
     pub fn new() -> Result<Self, LlmError> {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(15))
+            .read_timeout(http_read_timeout())
             .build()?;
         Ok(Self {
             http,

@@ -757,13 +757,34 @@ async fn truncated_response_is_not_treated_as_completed() {
             ])
         }
     }).await;
-    write_config(&paths, &ws, &serde_json::to_string(&json!({
-        "model": "local/test",
-        "provider": {"local": {"baseURL": base_url, "protocol": "local_openai_chat"}}
-    })).unwrap());
-    let engine = SessionEngine::init_with_paths(paths, ws, true).await.expect("engine");
-    let session = engine.create_session(None, Some("build".into()), None, None).expect("session");
-    let reply = engine.prompt(&session.id, "Continue the task", None, None).await.expect("prompt");
-    assert_eq!(cap.requests.lock().unwrap().len(), 2, "a truncated response must be continued");
-    assert!(reply.parts.iter().any(|p| matches!(p, Part::Text { text, .. } if text.contains("Finished"))));
+    write_config(
+        &paths,
+        &ws,
+        &serde_json::to_string(&json!({
+            "model": "local/test",
+            "provider": {"local": {"baseURL": base_url, "protocol": "local_openai_chat"}}
+        }))
+        .unwrap(),
+    );
+    let engine = SessionEngine::init_with_paths(paths, ws, true)
+        .await
+        .expect("engine");
+    let session = engine
+        .create_session(None, Some("build".into()), None, None)
+        .expect("session");
+    let reply = engine
+        .prompt(&session.id, "Continue the task", None, None)
+        .await
+        .expect("prompt");
+    assert_eq!(
+        cap.requests.lock().unwrap().len(),
+        2,
+        "a truncated response must be continued"
+    );
+    assert!(
+        reply
+            .parts
+            .iter()
+            .any(|p| matches!(p, Part::Text { text, .. } if text.contains("Finished")))
+    );
 }

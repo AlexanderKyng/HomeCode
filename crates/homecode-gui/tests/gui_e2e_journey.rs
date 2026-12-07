@@ -259,8 +259,13 @@ async fn gui_complete_agentic_journey_and_edge_cases() {
                         return Sse::new(s).keep_alive(KeepAlive::default()).into_response();
                     }
 
-                    // Turn 3: tool error on missing file
-                    if serialized.contains("TRIGGER_TOOL_ERROR") && !serialized.contains("Cannot read") {
+                    // Turn 3: tool error on missing file. The follow-up request
+                    // must be recognized by the tool error's actual text:
+                    // `read` on a missing file returns "File not found: ..."
+                    // (miss_suggestion), not "Cannot read". Keying on the old
+                    // wording made the mock replay the same function_call
+                    // forever until the doom-loop gate hung the journey.
+                    if serialized.contains("TRIGGER_TOOL_ERROR") && !serialized.contains("File not found") {
                         let s = stream::iter([
                             Ok::<Event, std::convert::Infallible>(Event::default().data(
                                 json!({
