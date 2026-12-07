@@ -33,9 +33,11 @@ impl Tool for GrepTool {
     }
 
     fn description(&self) -> String {
-        "Search workspace files. Uses native HomeGrep hybrid/Tree-Sitter search (`mode: \"hybrid\"` or `"
+        "Search workspace files. Uses native HomeGrep search (`mode: \"hybrid\") when the "
             .to_string()
-            + "\"symbols\"`) when the HomeGrep companion (`homegrep-mcp` or `homegrep`) is installed, and fast built-in exact regex/literal search (`mode: \"exact\"`) always available."
+            + "HomeGrep companion (`homegrep-mcp` or `homegrep`) is installed, and fast built-in "
+            + "exact regex/literal search (`mode: \"exact\") always available. `mode: \"symbols\"`"
+            + " requires a companion that exposes symbol inspection (not homegrep-mcp)."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -65,14 +67,17 @@ impl Tool for GrepTool {
         .await?;
 
         let has_homegrep = ctx.companions.homegrep.is_available();
-        let requested_mode = if ctx.permissions.is_yolo() {
-            "exact"
-        } else {
+        // YOLO no longer forces exact mode: hybrid HomeGrep search is
+        // explicitly authorized for autonomous rollouts (user decision
+        // 2026-12-07). Isolation is unaffected — the grep permission ask is
+        // still auto-allowed by yolo_action, the bash sandbox, external
+        // directory denial and sensitive-path guards are untouched, and an
+        // unavailable companion still falls back to built-in exact search.
+        let requested_mode =
             params
                 .mode
                 .as_deref()
-                .unwrap_or(if has_homegrep { "hybrid" } else { "exact" })
-        };
+                .unwrap_or(if has_homegrep { "hybrid" } else { "exact" });
         let limit = params.limit.unwrap_or(50).clamp(1, 500);
 
         if requested_mode == "symbols" {
@@ -270,7 +275,33 @@ fn format_homegrep_result(val: &Value) -> String {
             .join("\n\n");
     }
 
-    // Format 2: `homegrep-mcp` `search_files` (`files: [{ path, score, rank, analysis_status, content_indexed }]`)
+    // Format 2: `homegrep-mcp` `search` tool
+    // (`results: [{ path, symbol, kind, start_line, end_line, excerpt, exact_match }]`)
+    if let Some(results) = val.get("results").and_then(Value::as_array) {
+        if results.is_empty() {
+            return "No matches found.".to_string();
+        }
+        return results
+            .iter()
+            .map(|hit| {
+                let path = hit.get("path").and_then(Value::as_str).unwrap_or("?");
+                let start = hit.get("start_line").and_then(Value::as_u64).unwrap_or(1);
+                let end = hit.get("end_line").and_then(Value::as_u64).unwrap_or(start);
+                let symbol = hit.get("symbol").and_then(Value::as_str).unwrap_or("");
+                let kind = hit.get("kind").and_then(Value::as_str).unwrap_or("");
+                let excerpt = hit.get("excerpt").and_then(Value::as_str).unwrap_or("");
+                let header = if symbol.is_empty() {
+                    format!("## {path}:{start}-{end}")
+                } else {
+                    format!("## {path}:{start}-{end} — {symbol} ({kind})")
+                };
+                format!("{header}\n{excerpt}")
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+    }
+
+    // Format 3: `homegrep-mcp` `search_files` (`files: [{ path, score, rank, analysis_status, content_indexed }]`)
     if let Some(files) = val.get("files").and_then(Value::as_array) {
         if files.is_empty() {
             return "No files matched.".to_string();
@@ -291,7 +322,7 @@ fn format_homegrep_result(val: &Value) -> String {
             .join("\n");
     }
 
-    // Format 3: `homegrep-mcp` `inspect_file_symbols` (`symbols: [{ name, qualified_name, category, start_line, end_line, score }]`)
+    // Format 4: `homegrep-mcp` `inspect_file_symbols` (`symbols: [{ name, qualified_name, category, start_line, end_line, score }]`)
     if let Some(symbols) = val.get("symbols").and_then(Value::as_array) {
         if symbols.is_empty() {
             return "No symbols found.".to_string();

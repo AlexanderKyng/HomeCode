@@ -332,7 +332,10 @@ impl CompanionClient {
             .as_mut()
             .ok_or_else(|| "missing homegrep-mcp session".to_string())?;
 
-        let (tool_name, arguments) = match method {
+        // Real `homegrep-mcp` exposes a single `search` tool
+        // (`{query, mode, max_results}`) and no symbol inspection; this is
+        // the contract verified live against the HomeGrep release binary.
+        let (tool_name, mut arguments) = match method {
             "search.hybrid" | "search.structural" | "search_files" => {
                 let query = params
                     .get("query")
@@ -342,14 +345,32 @@ impl CompanionClient {
                     .get("limit")
                     .and_then(Value::as_u64)
                     .unwrap_or(20)
-                    .clamp(1, 100);
-                ("search_files", json!({ "query": query, "limit": limit }))
+                    .clamp(1, 50) as usize;
+                (
+                    "search",
+                    json!({ "query": query, "mode": "hybrid", "max_results": limit }),
+                )
             }
-            "inspect.symbols" | "inspect_file_symbols" => ("inspect_file_symbols", params),
+            "inspect.symbols" | "inspect_file_symbols" => {
+                return Err(
+                    "homegrep-mcp only exposes the `search` tool; symbol inspection is not supported"
+                        .to_string(),
+                );
+            }
             other => return Err(format!("Unsupported HomeGrep MCP method '{other}'")),
         };
 
-        let call_res = call_mcp_tool(session, tool_name, arguments).await;
+        let mut call_res = call_mcp_tool(session, tool_name, arguments.clone()).await;
+        // A model-less homegrep-mcp (no HOMEGREP_JINA_MODEL_DIR) rejects
+        // hybrid requests; degrade to lexical retrieval instead of failing
+        // the tool call.
+        if call_res
+            .as_ref()
+            .is_err_and(|err| err.contains("requires a local embedding model"))
+        {
+            arguments["mode"] = json!("lexical");
+            call_res = call_mcp_tool(session, tool_name, arguments).await;
+        }
         if call_res.is_err() {
             *guard = None;
         }

@@ -6,7 +6,7 @@ use homecode_core::agent::AgentRegistry;
 use homecode_core::bus::Bus;
 use homecode_core::config::{CompanionConfig, Config};
 use homecode_core::paths::AppPaths;
-use homecode_core::permission::{Action, PermissionBroker, Rule};
+use homecode_core::permission::PermissionBroker;
 use homecode_core::skill::SkillRegistry;
 use homecode_storage::Store;
 use homecode_tools::tools::grep::GrepTool;
@@ -346,7 +346,10 @@ async fn homegrep_mcp_stdio_contract_and_disabled_fallback() {
     )
     .unwrap();
 
-    // Create an executable script named `homegrep-mcp` simulating exact `HomeGrep` MCP stdio server
+    // Create an executable script named `homegrep-mcp` simulating the exact
+    // `HomeGrep` MCP stdio server contract: a single `search` tool that
+    // rejects neural modes when no embedding model is available (exercising
+    // the hybrid→lexical degradation path).
     let mock_bin = tmp.path().join("homegrep-mcp");
     let call_log = tmp.path().join("mcp-calls.log");
     let script = format!(
@@ -375,10 +378,12 @@ for raw in sys.stdin:
         params = msg.get("params", {{}})
         tname = params.get("name")
         targs = params.get("arguments", {{}})
-        if tname == "search_files":
-            resp = {{"jsonrpc": "2.0", "id": req_id, "result": {{"structuredContent": {{"query": targs.get("query", ""), "ranking_basis": "bm25", "limit": targs.get("limit", 20), "content_index_complete": True, "files": [{{"path": "alpha.rs", "file_id": "f1", "score": 12.5, "rank": 1, "metadata_status": "indexed", "analysis_status": "parsed", "content_indexed": True}}]}}}}}}
-        elif tname == "inspect_file_symbols":
-            resp = {{"jsonrpc": "2.0", "id": req_id, "result": {{"structuredContent": {{"path": targs.get("path"), "file_id": "f1", "mode": targs.get("mode"), "status": "ok", "analysis_status": "parsed", "content_index_complete": True, "content_index_errors": [], "offset": 0, "page_size": 20, "returned_count": 1, "has_more": False, "next_offset": None, "symbols": [{{"symbol_id": "s1", "name": "compute_widget", "qualified_name": "alpha::compute_widget", "category": "function", "byte_start": 0, "byte_end": 35, "start_line": 1, "end_line": 1, "score": 9.8, "rank": 1}}]}}}}}}
+        if tname == "search":
+            mode = targs.get("mode", "vector_primary")
+            if mode in ("hybrid", "vector", "vector_primary"):
+                resp = {{"jsonrpc": "2.0", "id": req_id, "result": {{"isError": True, "content": [{{"type": "text", "text": "vector-primary, vector, or hybrid search requires a local embedding model and vector index"}}]}}}}
+            else:
+                resp = {{"jsonrpc": "2.0", "id": req_id, "result": {{"structuredContent": {{"query": targs.get("query", ""), "mode": "lexical", "results": [{{"path": "alpha.rs", "symbol": "compute_widget", "kind": "function", "start_line": 1, "end_line": 1, "excerpt": "pub fn compute_widget() -> i32 {{ 7 }}", "exact_match": True, "retrieval_score": 12.5}}], "diagnostics": {{}}}}}}}}
         else:
             resp = {{"jsonrpc": "2.0", "id": req_id, "error": {{"code": -32601, "message": "unknown tool"}}}}
     else:
@@ -405,19 +410,14 @@ for raw in sys.stdin:
     assert!(companions.homegrep.is_available());
     assert!(companions.homegrep.uses_homegrep_mcp_stdio());
 
-    // Non-YOLO context: YOLO forces grep to built-in exact mode (sandbox
-    // commit 10c28c5), but this test exercises the HomeGrep MCP stdio
-    // contract. An explicit allow rule keeps the grep permission ask from
-    // blocking (the default action for an unlisted permission is Ask).
-    let mut ctx = make_ctx(tmp.path(), companions, false);
-    ctx.ruleset = vec![Rule {
-        permission: "grep".into(),
-        pattern: "*".into(),
-        action: Action::Allow,
-    }];
+    // YOLO context — the actual rollout configuration: hybrid HomeGrep
+    // search is authorized in YOLO (user decision 2026-12-07), so the MCP
+    // stdio contract must be exercised exactly as autonomous runs use it.
+    let ctx = make_ctx(tmp.path(), companions, true);
     let grep = GrepTool;
 
-    // 1. hybrid search routes through persistent `homegrep-mcp` `search_files`
+    // 1. hybrid search routes through persistent `homegrep-mcp` `search`;
+    //    the mock rejects neural modes so the lexical degradation must kick in
     let search_res = grep
         .execute(
             json!({ "query": "compute widget", "mode": "hybrid", "limit": 10 }),
@@ -425,24 +425,23 @@ for raw in sys.stdin:
         )
         .await
         .expect("homegrep-mcp hybrid search");
-    assert!(search_res.output.contains("#1 alpha.rs"));
+    assert!(search_res.output.contains("alpha.rs"));
+    assert!(search_res.output.contains("compute_widget"));
     assert_eq!(
         search_res.metadata.get("companion"),
         Some(&json!("homegrep"))
     );
 
-    // 2. symbol search routes through SAME warm `homegrep-mcp` process (`inspect_file_symbols`)
-    let sym_res = grep
+    // 2. symbol inspection is not part of the real homegrep-mcp contract
+    let sym_err = grep
         .execute(
             json!({ "query": "compute", "mode": "symbols", "path": "alpha.rs" }),
             &ctx,
         )
-        .await
-        .expect("homegrep-mcp symbol inspect");
-    assert!(sym_res.output.contains("alpha::compute_widget"));
-    assert!(sym_res.output.contains("L1-L1"));
+        .await;
+    assert!(sym_err.is_err_and(|e| e.contains("`search` tool")));
 
-    // Verify `initialize` happened only ONCE (persistent process reused across both tool calls!)
+    // Verify `initialize` happened only ONCE (persistent process reused across tool calls!)
     let logged = fs::read_to_string(&call_log).unwrap();
     let init_count = logged.lines().filter(|l| *l == "METHOD:initialize").count();
     assert_eq!(
@@ -473,5 +472,76 @@ for raw in sys.stdin:
         exact_res
             .output
             .contains("alpha.rs:1:pub fn compute_widget")
+    );
+}
+
+/// Live headless verification against the real `homegrep-mcp` release binary,
+/// including simultaneous rollouts: two independent workspaces spawn two
+/// concurrent MCP server processes exactly as parallel GRPO rollouts would.
+#[cfg(unix)]
+#[tokio::test]
+async fn homegrep_real_binary_mcp_headless_and_concurrent_rollouts() {
+    let candidates = ["/mnt/Core/Projects/HomeGrep/target/release/homegrep-mcp"];
+    let Some(bin_path) = candidates.iter().map(PathBuf::from).find(|p| p.is_file()) else {
+        eprintln!("skipping homegrep live binary headless test: binary not present on disk");
+        return;
+    };
+
+    let rollout = |bin: String, marker: String| async move {
+        let tmp = tempdir().expect("tempdir");
+        fs::create_dir_all(tmp.path().join("src")).expect("src dir");
+        fs::write(
+            tmp.path().join("src/widget.rs"),
+            format!("pub fn compute_widget() -> i32 {{ {marker} }}\n"),
+        )
+        .expect("workspace file");
+
+        let hg_cfg = CompanionConfig {
+            enabled: Some(true),
+            command: vec![bin],
+            database: None,
+            socket: None,
+            automatic: Some(false),
+            token_budget: None,
+        };
+        let companions = Companions::detect(None, Some(&hg_cfg), tmp.path());
+        assert!(companions.homegrep.is_available());
+        assert!(companions.homegrep.uses_homegrep_mcp_stdio());
+
+        // YOLO context: the autonomous rollout configuration
+        let ctx = make_ctx(tmp.path(), companions, true);
+        let grep = GrepTool;
+        let res = grep
+            .execute(
+                json!({ "query": "compute widget", "mode": "hybrid", "limit": 5 }),
+                &ctx,
+            )
+            .await
+            .expect("real homegrep-mcp hybrid search");
+        assert_eq!(res.metadata.get("companion"), Some(&json!("homegrep")));
+        (res.output, tmp)
+    };
+
+    // Two simultaneous rollouts on separate workspaces → two live MCP processes
+    let (a, b) = tokio::join!(
+        rollout(
+            bin_path.display().to_string(),
+            "HOMEGREP_LIVE_A_42".to_string()
+        ),
+        rollout(
+            bin_path.display().to_string(),
+            "HOMEGREP_LIVE_B_42".to_string()
+        )
+    );
+    let (out_a, _keep_a) = a;
+    let (out_b, _keep_b) = b;
+
+    assert!(
+        out_a.contains("widget.rs") && out_a.contains("compute_widget"),
+        "rollout A must find its own symbol, got:\n{out_a}"
+    );
+    assert!(
+        out_b.contains("widget.rs") && out_b.contains("compute_widget"),
+        "rollout B must find its own symbol, got:\n{out_b}"
     );
 }
