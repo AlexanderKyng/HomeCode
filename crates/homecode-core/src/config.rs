@@ -166,6 +166,13 @@ pub struct CompanionConfig {
     pub automatic: Option<bool>,
     #[serde(default)]
     pub token_budget: Option<usize>,
+    /// Extra environment variables for the companion process. Used for
+    /// `homegrep-mcp` model paths (`HOMEGREP_JINA_MODEL_DIR`,
+    /// `HOMEGREP_BGE_RERANKER_DIR`, `HOMEGREP_CACHE_DIR`); the server never
+    /// downloads models itself, so hybrid search is only nominal when these
+    /// point at existing model files.
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

@@ -77,6 +77,7 @@ async fn homemem_real_binary_daemon_contract() {
         socket: Some(sock_path.display().to_string()),
         automatic: Some(false),
         token_budget: None,
+        env: Default::default(),
     };
 
     let companions = Companions::detect(Some(&hm_cfg), None, tmp.path());
@@ -405,6 +406,7 @@ for raw in sys.stdin:
         socket: None,
         automatic: Some(false),
         token_budget: None,
+        env: Default::default(),
     };
     let companions = Companions::detect(None, Some(&hg_cfg), tmp.path());
     assert!(companions.homegrep.is_available());
@@ -457,6 +459,7 @@ for raw in sys.stdin:
         socket: None,
         automatic: None,
         token_budget: None,
+        env: Default::default(),
     };
     let disabled_companions = Companions::detect(None, Some(&disabled_cfg), tmp.path());
     assert!(!disabled_companions.homegrep.is_available());
@@ -503,6 +506,7 @@ async fn homegrep_real_binary_mcp_headless_and_concurrent_rollouts() {
             socket: None,
             automatic: Some(false),
             token_budget: None,
+            env: Default::default(),
         };
         let companions = Companions::detect(None, Some(&hg_cfg), tmp.path());
         assert!(companions.homegrep.is_available());
@@ -543,5 +547,99 @@ async fn homegrep_real_binary_mcp_headless_and_concurrent_rollouts() {
     assert!(
         out_b.contains("widget.rs") && out_b.contains("compute_widget"),
         "rollout B must find its own symbol, got:\n{out_b}"
+    );
+}
+
+/// Nominal hybrid search: with the Jina embedding model configured through
+/// `CompanionConfig.env`, `homegrep-mcp` must answer hybrid requests with the
+/// neural pipeline (response mode `hybrid`, vector candidates > 0) — the
+/// lexical fallback must NOT kick in.
+#[cfg(unix)]
+#[tokio::test]
+async fn homegrep_real_binary_hybrid_with_embedding_models() {
+    let bin_candidates = ["/mnt/Core/Projects/HomeGrep/target/release/homegrep-mcp"];
+    let Some(bin_path) = bin_candidates
+        .iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_file())
+    else {
+        eprintln!("skipping homegrep live binary hybrid-models test: binary not present on disk");
+        return;
+    };
+    let model_candidates = [
+        "/mnt/Core/models/jinaai/jina-embeddings-v2-base-code",
+        "/models/jina-embeddings-v2-base-code",
+    ];
+    let Some(model_dir) = model_candidates
+        .iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_dir())
+    else {
+        eprintln!("skipping homegrep hybrid-models test: Jina embedding model not present on disk");
+        return;
+    };
+
+    let tmp = tempdir().expect("tempdir");
+    fs::create_dir_all(tmp.path().join("src")).expect("src dir");
+    fs::write(
+        tmp.path().join("src/widget.rs"),
+        "pub fn compute_widget() -> i32 { 7 }\n",
+    )
+    .expect("workspace file");
+
+    let hg_cfg = CompanionConfig {
+        enabled: Some(true),
+        command: vec![bin_path.display().to_string()],
+        database: None,
+        socket: None,
+        automatic: Some(false),
+        token_budget: None,
+        env: [
+            (
+                "HOMEGREP_JINA_MODEL_DIR".to_string(),
+                model_dir.display().to_string(),
+            ),
+            (
+                "HOMEGREP_CACHE_DIR".to_string(),
+                tmp.path().join("homegrep-cache").display().to_string(),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let companions = Companions::detect(None, Some(&hg_cfg), tmp.path());
+    assert!(companions.homegrep.is_available());
+
+    let response = companions
+        .homegrep
+        .request(
+            "search.hybrid",
+            json!({ "query": "compute widget", "limit": 5 }),
+        )
+        .await
+        .expect("real homegrep-mcp hybrid search with models");
+
+    assert_eq!(
+        response.get("mode").and_then(Value::as_str),
+        Some("hybrid"),
+        "hybrid must be served by the neural pipeline, not the lexical fallback: {response}"
+    );
+    let diagnostics = response.get("diagnostics");
+    let vector_candidates = diagnostics
+        .and_then(|d| d.get("vector_candidates"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    assert!(
+        vector_candidates > 0,
+        "vector channel must have contributed candidates: {response}"
+    );
+    let results = response
+        .get("results")
+        .and_then(Value::as_array)
+        .expect("SearchResponse results");
+    assert!(
+        results
+            .iter()
+            .any(|hit| hit.get("symbol").and_then(Value::as_str) == Some("compute_widget"))
     );
 }

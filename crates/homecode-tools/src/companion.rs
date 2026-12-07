@@ -89,6 +89,8 @@ pub struct CompanionClient {
     enabled: bool,
     command: Option<Vec<String>>,
     database_or_root: String,
+    /// Extra env for the companion process (e.g. HOMEGREP_JINA_MODEL_DIR).
+    extra_env: std::collections::BTreeMap<String, String>,
     socket_path: PathBuf,
     #[cfg(unix)]
     stream: Mutex<Option<UnixStream>>,
@@ -121,11 +123,14 @@ impl CompanionClient {
             .and_then(|c| c.socket.as_ref().map(PathBuf::from))
             .unwrap_or_else(|| default_socket(kind.socket_prefix(), &database_or_root));
 
+        let extra_env = cfg.map(|c| c.env.clone()).unwrap_or_default();
+
         Self {
             kind,
             enabled,
             command,
             database_or_root,
+            extra_env,
             socket_path,
             #[cfg(unix)]
             stream: Mutex::new(None),
@@ -362,11 +367,14 @@ impl CompanionClient {
 
         let mut call_res = call_mcp_tool(session, tool_name, arguments.clone()).await;
         // A model-less homegrep-mcp (no HOMEGREP_JINA_MODEL_DIR) rejects
-        // hybrid requests; degrade to lexical retrieval instead of failing
-        // the tool call.
+        // hybrid requests. When no embedding model is resolvable, degrade to
+        // lexical retrieval so the tool still works on unconfigured hosts.
+        // When a model dir IS configured, hybrid is the nominal mode: surface
+        // the error instead of silently training/rolling out on lexical.
         if call_res
             .as_ref()
             .is_err_and(|err| err.contains("requires a local embedding model"))
+            && !self.homegrep_embedding_model_configured()
         {
             arguments["mode"] = json!("lexical");
             call_res = call_mcp_tool(session, tool_name, arguments).await;
@@ -375,6 +383,11 @@ impl CompanionClient {
             *guard = None;
         }
         call_res
+    }
+
+    fn homegrep_embedding_model_configured(&self) -> bool {
+        self.extra_env.contains_key("HOMEGREP_JINA_MODEL_DIR")
+            || env::var_os("HOMEGREP_JINA_MODEL_DIR").is_some()
     }
 
     async fn spawn_homegrep_mcp_session(&self) -> Result<StdioMcpSession, String> {
@@ -388,6 +401,7 @@ impl CompanionClient {
         let mut cmd = Command::new(bin);
         cmd.args(base_args)
             .args(["--root", &self.database_or_root])
+            .envs(&self.extra_env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
