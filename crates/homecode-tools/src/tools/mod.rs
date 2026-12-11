@@ -11,7 +11,6 @@ pub mod plan;
 pub mod question;
 pub mod read;
 pub mod repo;
-pub mod research;
 pub mod retrieval;
 pub mod skill;
 pub mod task;

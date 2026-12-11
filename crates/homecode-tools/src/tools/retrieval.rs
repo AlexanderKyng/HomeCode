@@ -299,11 +299,11 @@ impl Tool for CodeSearchTool {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct SearchHit {
-    pub(crate) title: String,
-    pub(crate) url: String,
-    pub(crate) snippet: String,
-    pub(crate) score: f64,
+struct SearchHit {
+    title: String,
+    url: String,
+    snippet: String,
+    score: f64,
 }
 
 async fn federated_search(http: &Client, query: &str, limit: usize) -> Vec<SearchHit> {
@@ -372,11 +372,7 @@ async fn search_web(
     Ok((hits, "exa"))
 }
 
-pub(crate) async fn search_searxng(
-    http: &Client,
-    base: &str,
-    query: &str,
-) -> Result<Vec<SearchHit>, String> {
+async fn search_searxng(http: &Client, base: &str, query: &str) -> Result<Vec<SearchHit>, String> {
     let url = format!("{}/search", base.trim_end_matches('/'));
     let resp = http
         .get(&url)
@@ -412,7 +408,7 @@ pub(crate) async fn search_searxng(
         .unwrap_or_default())
 }
 
-pub(crate) async fn search_exa(
+async fn search_exa(
     http: &Client,
     endpoint: &str,
     api_key: &str,
@@ -456,7 +452,7 @@ pub(crate) async fn search_exa(
         .unwrap_or_default())
 }
 
-pub(crate) async fn search_github(http: &Client, query: &str) -> Result<Vec<SearchHit>, String> {
+async fn search_github(http: &Client, query: &str) -> Result<Vec<SearchHit>, String> {
     let resp = http
         .get("https://api.github.com/search/repositories")
         .header("User-Agent", "homecode-rust")
@@ -489,10 +485,7 @@ pub(crate) async fn search_github(http: &Client, query: &str) -> Result<Vec<Sear
         .unwrap_or_default())
 }
 
-pub(crate) async fn search_stackexchange(
-    http: &Client,
-    query: &str,
-) -> Result<Vec<SearchHit>, String> {
+async fn search_stackexchange(http: &Client, query: &str) -> Result<Vec<SearchHit>, String> {
     let resp = http
         .get("https://api.stackexchange.com/2.3/search/advanced")
         .header("User-Agent", "homecode-rust")

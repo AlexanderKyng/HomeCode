@@ -18,7 +18,6 @@ use crate::tools::{
     question::QuestionTool,
     read::ReadTool,
     repo::{RepoCloneTool, RepoOverviewTool},
-    research::{ResearchExpandTool, ResearchTool},
     retrieval::{WebFetchTool, WebSearchTool},
     skill::SkillTool,
     task::TaskTool,
@@ -47,8 +46,6 @@ impl ToolRegistry {
             Arc::new(TodoWriteTool),
             Arc::new(WebSearchTool::default()),
             Arc::new(WebFetchTool::default()),
-            Arc::new(ResearchTool::default()),
-            Arc::new(ResearchExpandTool::default()),
             Arc::new(SkillTool),
             Arc::new(LspTool::default()),
             Arc::new(PlanExitTool),
@@ -116,9 +113,9 @@ mod tests {
 
     /// The TypeScript reference exposes `websearch` and `webfetch`, and the
     /// `explore` agent in `homecode-core::agent` is granted both by name. The
-    /// registry once dropped them (they were replaced by the research tools),
-    /// leaving those permission grants pointing at tools that no longer
-    /// existed, so the catalog is pinned here.
+    /// registry dropped them once when a research pipeline took their place,
+    /// leaving those permission grants pointing at tools that did not exist,
+    /// so the catalog is pinned here.
     #[test]
     fn builtins_expose_the_web_tools_the_agents_are_granted() {
         let companions = Companions::detect(None, None, &std::env::temp_dir());
