@@ -146,7 +146,7 @@ impl Tool for WebFetchTool {
         ctx.ask_permission(
             "webfetch",
             vec![params.url.clone()],
-            vec![],
+            vec!["*".to_string()],
             json!({ "url": params.url, "format": params.format }),
         )
         .await?;
