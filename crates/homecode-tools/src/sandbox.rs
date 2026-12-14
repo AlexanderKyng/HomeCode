@@ -148,6 +148,7 @@ mod linux {
 
         // Keep common Rust toolchains and dependency sources usable without exposing
         // Cargo credentials, global config, or the rest of the user's home directory.
+        let mut rustup_bound = false;
         if let Some(home) = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()) {
             let cargo = home.join(".cargo");
             let cargo_bin = cargo.join("bin");
@@ -175,6 +176,7 @@ mod linux {
                     &rustup,
                     Path::new("/homecode-rustup"),
                 );
+                rustup_bound = true;
             }
         }
 
@@ -223,7 +225,9 @@ mod linux {
             "GIT_CONFIG_GLOBAL".into(),
             "/dev/null".into(),
         ]);
-        if Path::new("/homecode-rustup").exists() {
+        // The bind above lives at /homecode-rustup inside the sandbox only; the host
+        // path never exists, so key the toolchain env off what we actually bound.
+        if rustup_bound {
             args.extend([
                 "--setenv".into(),
                 "RUSTUP_HOME".into(),
