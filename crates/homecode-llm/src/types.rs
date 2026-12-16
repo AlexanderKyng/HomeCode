@@ -83,6 +83,9 @@ pub enum LlmEvent {
         id: String,
         name: String,
         arguments: Value,
+        /// Provider-minted opaque data that must be replayed with the call.
+        /// Gemini rejects the next turn when a functionCall drops its thoughtSignature.
+        signature: Option<String>,
     },
     StepFinish {
         reason: String,

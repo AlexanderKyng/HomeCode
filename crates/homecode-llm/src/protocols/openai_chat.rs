@@ -111,6 +111,7 @@ fn finalize_pending_tools(
             id: call_id,
             name,
             arguments,
+            signature: None,
         });
     }
     events
@@ -569,6 +570,7 @@ mod tests {
             id,
             name,
             arguments,
+            signature: _,
         } = &events[0]
         else {
             panic!("expected ToolCall");

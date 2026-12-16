@@ -24,6 +24,7 @@ use homecode_core::paths::AppPaths;
 use homecode_core::permission::{AskDecision, PermissionBroker, Reply};
 use homecode_core::prompts;
 use homecode_core::skill::SkillRegistry;
+use homecode_llm::protocols::gemini::THOUGHT_SIGNATURE_KEY as GEMINI_THOUGHT_SIGNATURE_KEY;
 use homecode_llm::{LlmClient, LlmEvent, LlmRequest, ToolChoice, ToolSpec};
 use homecode_storage::Store;
 use homecode_tools::{
@@ -753,6 +754,7 @@ impl SessionEngine {
                             id: call_id,
                             name,
                             arguments,
+                            signature,
                         } => {
                             produced_any = true;
                             current_text_idx = None;
@@ -768,7 +770,15 @@ impl SessionEngine {
                                     title: None,
                                     output: None,
                                     error: None,
-                                    metadata: BTreeMap::new(),
+                                    metadata: signature
+                                        .filter(|sig| !sig.is_empty())
+                                        .map(|sig| {
+                                            BTreeMap::from([(
+                                                GEMINI_THOUGHT_SIGNATURE_KEY.to_string(),
+                                                serde_json::Value::String(sig),
+                                            )])
+                                        })
+                                        .unwrap_or_default(),
                                     time_start: Some(Utc::now().timestamp_millis()),
                                     time_end: None,
                                 },
@@ -1010,7 +1020,10 @@ impl SessionEngine {
                             state.status = ToolStateKind::Completed;
                             state.title = Some(out.title);
                             state.output = Some(out.output);
-                            state.metadata = out.metadata;
+                            // Merge rather than replace: the part already carries metadata
+                            // from creation (Gemini's thought_signature, replayed with the
+                            // call next turn) and the tool only adds its own keys.
+                            state.metadata.extend(out.metadata);
                         }
                         Err(err) => {
                             state.status = ToolStateKind::Error;

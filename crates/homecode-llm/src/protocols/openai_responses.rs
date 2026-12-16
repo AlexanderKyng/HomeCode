@@ -235,6 +235,7 @@ impl StreamState {
                                             id: call_id,
                                             name,
                                             arguments,
+                                            signature: None,
                                         })
                                         .await;
                                 }

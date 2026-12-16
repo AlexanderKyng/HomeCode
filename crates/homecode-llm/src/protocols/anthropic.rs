@@ -197,6 +197,7 @@ pub async fn stream(http: &Client, req: &LlmRequest, tx: EventSender) -> Result<
                                     id,
                                     name,
                                     arguments,
+                                    signature: None,
                                 })
                                 .await;
                         }

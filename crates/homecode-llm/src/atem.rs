@@ -201,6 +201,7 @@ impl AtemStreamParser {
                                         id: id::ascending(Prefix::Tool),
                                         name: target,
                                         arguments,
+                                        signature: None,
                                     });
                                     continue;
                                 }
@@ -403,6 +404,7 @@ fn parse_invocations(input: &str) -> Vec<LlmEvent> {
             id: id::ascending(Prefix::Tool),
             name: name.to_string(),
             arguments: Value::Object(args),
+            signature: None,
         });
     }
     events

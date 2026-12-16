@@ -7,6 +7,11 @@ use serde_json::{Map, Value, json};
 
 use crate::types::{EventSender, LlmError, LlmEvent, LlmRequest, ToolChoice, ToolSpec};
 
+/// The wire field Gemini puts on a functionCall part; it must be echoed back verbatim.
+pub const THOUGHT_SIGNATURE_FIELD: &str = "thoughtSignature";
+/// Where the session store keeps that signature between turns.
+pub const THOUGHT_SIGNATURE_KEY: &str = "gemini_thought_signature";
+
 pub async fn stream(http: &Client, req: &LlmRequest, tx: EventSender) -> Result<(), LlmError> {
     let ep = &req.endpoint;
     let api_key = ep
@@ -171,12 +176,21 @@ pub async fn stream(http: &Client, req: &LlmRequest, tx: EventSender) -> Result<
                             .unwrap_or("")
                             .to_string();
                         let arguments = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+                        // Gemini mints a thought_signature per function call and rejects the
+                        // next turn when the call is replayed without it. It rides on the part
+                        // next to functionCall, and some models nest it in the call itself.
+                        let signature = part
+                            .get(THOUGHT_SIGNATURE_FIELD)
+                            .and_then(Value::as_str)
+                            .or_else(|| fc.get(THOUGHT_SIGNATURE_FIELD).and_then(Value::as_str))
+                            .map(str::to_string);
                         finish_reason = "tool-calls".to_string();
                         let _ = tx
                             .send(LlmEvent::ToolCall {
                                 id: id::ascending(Prefix::Tool),
                                 name,
                                 arguments,
+                                signature,
                             })
                             .await;
                     }
@@ -274,12 +288,24 @@ fn lower_contents(messages: &[Message]) -> Vec<Value> {
                             model_parts.push(json!({ "text": text }));
                         }
                         Part::Tool { tool, state, .. } => {
-                            model_parts.push(json!({
+                            let mut call_part = json!({
                                 "functionCall": {
                                     "name": tool,
                                     "args": state.input,
                                 }
-                            }));
+                            });
+                            if let Some(sig) = state
+                                .metadata
+                                .get(THOUGHT_SIGNATURE_KEY)
+                                .and_then(Value::as_str)
+                                .filter(|sig| !sig.is_empty())
+                            {
+                                call_part
+                                    .as_object_mut()
+                                    .expect("function call part is an object")
+                                    .insert(THOUGHT_SIGNATURE_FIELD.into(), json!(sig));
+                            }
+                            model_parts.push(call_part);
                             if matches!(
                                 state.status,
                                 ToolStateKind::Completed | ToolStateKind::Error
@@ -311,4 +337,80 @@ fn lower_contents(messages: &[Message]) -> Vec<Value> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use homecode_core::ir::ToolState;
+
+    fn tool_message(tool: &str, signature: Option<&str>) -> Message {
+        let mut state = ToolState {
+            status: ToolStateKind::Completed,
+            input: json!({ "command": "ls" }),
+            title: None,
+            output: Some("ok".into()),
+            error: None,
+            metadata: std::collections::BTreeMap::new(),
+            time_start: None,
+            time_end: None,
+        };
+        if let Some(sig) = signature {
+            state.metadata.insert(
+                THOUGHT_SIGNATURE_KEY.to_string(),
+                Value::String(sig.to_string()),
+            );
+        }
+        Message {
+            id: "msg-1".into(),
+            session_id: "ses-1".into(),
+            role: MessageRole::Assistant,
+            parent_id: None,
+            agent: None,
+            model: None,
+            system: None,
+            finish_reason: None,
+            error: None,
+            cost: 0.0,
+            tokens: Usage::default(),
+            time_created: 0,
+            time_completed: None,
+            parts: vec![Part::Tool {
+                id: "part-1".into(),
+                session_id: "ses-1".into(),
+                message_id: "msg-1".into(),
+                call_id: "call-1".into(),
+                tool: tool.to_string(),
+                state,
+            }],
+        }
+    }
+
+    fn function_call_part(contents: &[Value]) -> &Value {
+        contents[0]["parts"]
+            .as_array()
+            .expect("model parts")
+            .iter()
+            .find(|p| p.get("functionCall").is_some())
+            .expect("function call part")
+    }
+
+    #[test]
+    fn lower_contents_replays_thought_signature_on_function_calls() {
+        let contents = lower_contents(&[tool_message("bash", Some("sig-abc"))]);
+        let call = function_call_part(&contents);
+
+        assert_eq!(call[THOUGHT_SIGNATURE_FIELD], json!("sig-abc"));
+        assert_eq!(call["functionCall"]["name"], json!("bash"));
+    }
+
+    #[test]
+    fn lower_contents_omits_thought_signature_when_the_provider_minted_none() {
+        for contents in [
+            lower_contents(&[tool_message("bash", None)]),
+            lower_contents(&[tool_message("bash", Some(""))]),
+        ] {
+            assert!(function_call_part(&contents).get(THOUGHT_SIGNATURE_FIELD).is_none());
+        }
+    }
 }
