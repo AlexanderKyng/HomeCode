@@ -1,6 +1,6 @@
-# Audit de Parité & Preuves Fonctionnelles — `HomeCode-Rust` vs `HomeCode` (TS)
+# Audit de Parité & Preuves Fonctionnelles — `HomeCode` vs `HomeCode Legacy` (TS)
 
-Ce document recense de manière factuelle l'état de parité vérifié entre `HomeCode-Rust`, `HomeCode` (TypeScript) et les compagnons externes (`HomeGrep`, `HomeMem`), sans lancer de seconde réécriture.
+Ce document recense de manière factuelle l'état de parité vérifié entre `HomeCode`, `HomeCode Legacy` (TypeScript) et les compagnons externes (`HomeGrep`, `HomeMem`), sans lancer de seconde réécriture.
 
 ## 1. Bugs critiques et dérives de contrat corrigés pendant l'audit
 
@@ -44,11 +44,11 @@ Ce document recense de manière factuelle l'état de parité vérifié entre `Ho
   - `http_sse_session_and_permission_roundtrip` : cycle HTTP complet (`POST /session`, SSE `GET /event`, `prompt_async`, `POST /permission/{id}/reply`, `DELETE /session/{id}`).
   - `acp_ndjson_load_streaming_and_permission_roundtrip` : dialogue duplex NDJSON `initialize` -> `session/new` -> `session/load` -> `session/prompt` avec notifications streamées et aller-retour `session/request_permission` / `session/permission_reply`.
 
-## 3. Écarts assumés / chantier restant avant remplacement complet de `HomeCode` (TS)
+## 3. Écarts assumés / chantier restant avant remplacement complet de `HomeCode Legacy` (TS)
 
 Les éléments suivants ont été identifiés par l'audit et ne sont **pas** encore à parité 1:1 :
 
-- **Schéma SQLite partagé inter-versions** : `HomeCode-Rust` lit les sessions existantes pour les champs principaux, mais `ir::Session`/`ir::Message`/`Part` sérialisent encore certains champs à plat (`timeCreated`, `parts` embarqués, `ModelRef.modelID`) vs le format `MessageV2` / `session_message` de TS. Ne pas pointer `HomeCode` TS et `HomeCode-Rust` en écriture concurrente sur le même `homecode.db` sans couche de compatibilité bidirectionnelle.
+- **Schéma SQLite partagé inter-versions** : `HomeCode` lit les sessions existantes pour les champs principaux, mais `ir::Session`/`ir::Message`/`Part` sérialisent encore certains champs à plat (`timeCreated`, `parts` embarqués, `ModelRef.modelID`) vs le format `MessageV2` / `session_message` de TS. Ne pas pointer `HomeCode Legacy` (TS) et `HomeCode` en écriture concurrente sur le même `homecode.db` sans couche de compatibilité bidirectionnelle.
 - **Routes HTTP étendues (~18 routes sur ~80+)** : l'API core SSE/session/permission/question/auth/config est opérationnelle ; les routes étendues (`/pty/*`, `/vcs/*`, `/tui/*`, `/global/config`, `/mcp/:name/auth`, `/session/:id/{fork,revert,share}`, middleware Basic Auth) restent à ajouter si un client web historique en dépend.
 - **MCP HTTP/SSE OAuth2 & PTY** : seul MCP `stdio` est supporté ; pas encore de transport HTTP/SSE OAuth2 ni de terminal WebSocket PTY.
 - **LSP avancé & Retrieval** : 5 serveurs LSP de base sans boucle `publishDiagnostics` ni `callHierarchy` ; recherche web native sans cache SQLite retrieval ni rendu Playwright SPA.

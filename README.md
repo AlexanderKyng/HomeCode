@@ -1,4 +1,4 @@
-# HomeCode-Rust
+# HomeCode
 
 HomeCode is a local-first coding agent written in Rust, with native tools, a TUI, a desktop GUI, and a lightweight HTTP/ACP server. It is designed around three priorities: running with local models, keeping the default setup private and confined, and staying straightforward to build and maintain.
 

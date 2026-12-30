@@ -289,7 +289,7 @@ pub async fn stream(
     }
     if ep.provider_id == "openrouter" {
         builder = builder
-            .header("HTTP-Referer", "https://github.com/AlexanderKyng/homecode")
+            .header("HTTP-Referer", "https://github.com/AlexanderKyng/HomeCode")
             .header("X-Title", "HomeCode");
     }
     for (k, v) in &ep.headers {

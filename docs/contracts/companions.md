@@ -1,6 +1,6 @@
-# HomeCode-Rust <-> Standalone Companion Contracts (v1)
+# HomeCode <-> Standalone Companion Contracts (v1)
 
-`HomeCode-Rust` does **not** embed the indexing engine of `HomeGrep` or the database/policy engine of `HomeMem`. Both remain standalone, independently installable binaries detected at runtime via `CompanionClient`.
+`HomeCode` does **not** embed the indexing engine of `HomeGrep` or the database/policy engine of `HomeMem`. Both remain standalone, independently installable binaries detected at runtime via `CompanionClient`.
 
 ## 1. HomeMem (`homemem`)
 

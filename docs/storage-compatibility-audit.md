@@ -1,11 +1,11 @@
-# Audit de compatibilité du stockage SQLite — HomeCode TypeScript ↔ HomeCode-Rust
+# Audit de compatibilité du stockage SQLite — HomeCode Legacy (TypeScript) ↔ HomeCode
 
 ## 1. Portée et méthode
 
-Cet audit compare le stockage SQLite de **HomeCode TypeScript** (`/mnt/Core/Projects/HomeCode`, schéma Drizzle, `MessageV2`, `session_message`) et l'implémentation Rust dans **HomeCode-Rust** (`/mnt/Core/Projects/HomeCode-Rust`, `crates/homecode-storage`, `crates/homecode-core`, `crates/homecode-session`).
+Cet audit compare le stockage SQLite de **HomeCode Legacy (TypeScript)** (`/mnt/Core/Projects/HomeCode-legacy`, schéma Drizzle, `MessageV2`, `session_message`) et l'implémentation Rust dans **HomeCode** (`/mnt/Core/Projects/HomeCode`, `crates/homecode-storage`, `crates/homecode-core`, `crates/homecode-session`).
 
 Contraintes respectées :
-- Aucune modification du dépôt `/mnt/Core/Projects/HomeCode`.
+- Aucune modification du dépôt `/mnt/Core/Projects/HomeCode-legacy`.
 - Aucune modification de la base utilisateur réelle (`~/.local/share/homecode/homecode.db`).
 - Toute validation sur données réelles exécutée exclusivement sur une copie temporaire isolée (`tempfile::tempdir()`), sans aucune transmission réseau externe.
 
@@ -33,21 +33,21 @@ Contraintes respectées :
 
 ## 3. Corrections apportées
 
-- [crates/homecode-core/src/ir.rs](file:///mnt/Core/Projects/HomeCode-Rust/crates/homecode-core/src/ir.rs) : ajout de `#[serde(alias = "id")]` sur `ModelRef::model_id`.
-- [crates/homecode-storage/src/schema.rs](file:///mnt/Core/Projects/HomeCode-Rust/crates/homecode-storage/src/schema.rs) :
+- [crates/homecode-core/src/ir.rs](file:///mnt/Core/Projects/HomeCode/crates/homecode-core/src/ir.rs) : ajout de `#[serde(alias = "id")]` sur `ModelRef::model_id`.
+- [crates/homecode-storage/src/schema.rs](file:///mnt/Core/Projects/HomeCode/crates/homecode-storage/src/schema.rs) :
   - version de schéma explicite `CURRENT_SCHEMA_VERSION = 1` ;
   - alignement complet du DDL `workspace`, ajout de `session_message`, `event_sequence`, `event` et index ;
   - `validate_existing_schema` refusant toute version future (`user_version > CURRENT_SCHEMA_VERSION`) ou table corrompue/incomplète ;
   - `apply_readonly_pragmas`, `table_exists`, `table_columns`.
-- [crates/homecode-storage/src/codec.rs](file:///mnt/Core/Projects/HomeCode-Rust/crates/homecode-storage/src/codec.rs) :
+- [crates/homecode-storage/src/codec.rs](file:///mnt/Core/Projects/HomeCode/crates/homecode-storage/src/codec.rs) :
   - codec bidirectionnel TS `MessageV2` ↔ `ir` (`decode_session_model`, `encode_session_model`, `decode_message_row`, `encode_message_payload`, `decode_part_row`, `encode_part_payload`, `decode_usage`) avec fusion JSON non destructive.
-- [crates/homecode-storage/src/migrate.rs](file:///mnt/Core/Projects/HomeCode-Rust/crates/homecode-storage/src/migrate.rs) :
+- [crates/homecode-storage/src/migrate.rs](file:///mnt/Core/Projects/HomeCode/crates/homecode-storage/src/migrate.rs) :
   - audit en lecture seule `Store::inspect_compatibility()` ;
   - migration transactionnelle et idempotente `Store::migrate_to_v1()` (refuse les avertissements/orphelins/schémas corrompus ou futurs, complète les totaux de sessions nuls depuis `message.data` sans altérer `time_updated`, marque `data_migration = 'homecode_rust_compat_v1'` et `PRAGMA user_version = 1`).
-- [crates/homecode-storage/src/store.rs](file:///mnt/Core/Projects/HomeCode-Rust/crates/homecode-storage/src/store.rs) et [crates/homecode-storage/src/lib.rs](file:///mnt/Core/Projects/HomeCode-Rust/crates/homecode-storage/src/lib.rs) :
+- [crates/homecode-storage/src/store.rs](file:///mnt/Core/Projects/HomeCode/crates/homecode-storage/src/store.rs) et [crates/homecode-storage/src/lib.rs](file:///mnt/Core/Projects/HomeCode/crates/homecode-storage/src/lib.rs) :
   - ajout de `Store::open_readonly`, `find_project_by_worktree`, `get_project`, `list_projects`, `list_all_sessions`, `list_session_messages`, `load_messages_with_report` ;
   - suppression des `.ok()` silencieux dans `map_session_row` ; préservation de `project.sandboxes` et des JSON `message.data` / `part.data` lors des upserts.
-- [crates/homecode-session/src/engine.rs](file:///mnt/Core/Projects/HomeCode-Rust/crates/homecode-session/src/engine.rs) :
+- [crates/homecode-session/src/engine.rs](file:///mnt/Core/Projects/HomeCode/crates/homecode-session/src/engine.rs) :
   - réutilisation du projet existant par `worktree` au lieu de créer un doublon `prj_...` ;
   - propagation des erreurs de `load_permissions` et d'enregistrement des messages/sessions (plus de `let _ =` sur l'écriture du message utilisateur ni sur le flush final).
 
@@ -56,10 +56,10 @@ Contraintes respectées :
 ## 4. Validation sur fixtures et sur copie isolée de la base réelle
 
 ### 4.1 Tests de non-régression (fixtures TS + reprise `SessionEngine`)
-- [crates/homecode-storage/tests/ts_compat_and_migration.rs](file:///mnt/Core/Projects/HomeCode-Rust/crates/homecode-storage/tests/ts_compat_and_migration.rs) :
+- [crates/homecode-storage/tests/ts_compat_and_migration.rs](file:///mnt/Core/Projects/HomeCode/crates/homecode-storage/tests/ts_compat_and_migration.rs) :
   - Couvre les 10 scénarios exigés : session textuelle simple (avec clés `format`/`toolFormat`/`tools`/`summary` et part `snapshot` + `session_message`), tool calls avec `attachments` et `error` structuré + backfill d'usage nul, reasoning multi-tour avec `opaque_id`/`encrypted_content`, Code Mode (`execute`), sous-agents (`parent_id` + `subtask`), permissions projet, TODO + diff + patch + compaction (`overflow` + `tail_start_id`), message volumineux (`160 KiB`), reprise après interruption (`pending`), et double migration idempotente (`already_migrated == true` au 2e passage).
   - Vérifie le refus strict des bases à version future (`user_version = 99`) et des lignes orphelines lors de `migrate_to_v1()`.
-- [crates/homecode-session/tests/ts_session_resume.rs](file:///mnt/Core/Projects/HomeCode-Rust/crates/homecode-session/tests/ts_session_resume.rs) :
+- [crates/homecode-session/tests/ts_session_resume.rs](file:///mnt/Core/Projects/HomeCode/crates/homecode-session/tests/ts_session_resume.rs) :
   - `resumes_ts_session_cleanly_preserving_prior_history_and_project_id` : valide la résolution du projet TS par `worktree`, la préservation de `sandboxes`, la reprise d'historique via un serveur HTTP local `/v1/responses`, la persistance du nouveau tour et la préservation de la part `snapshot`.
 
 ### 4.2 Validation fonctionnelle et performance sur copie isolée de `~/.local/share/homecode/homecode.db`
@@ -96,7 +96,7 @@ Exécutée via `cargo test --release -p homecode-session --test ts_session_resum
 
 ## 6. Verdict
 
-**Verdict : `GO` (pour une lecture/reprise compatible sur copie ou nouvelle base gérée par HomeCode-Rust, avec sauvegarde préalable conservée en règle d'or).**
+**Verdict : `GO` (pour une lecture/reprise compatible sur copie ou nouvelle base gérée par HomeCode, avec sauvegarde préalable conservée en règle d'or).**
 
 Justification :
 - `0` erreur et `0` avertissement sur l'ensemble des `76` sessions, `3 090` messages et `12 166` parts de la base réelle isolée.

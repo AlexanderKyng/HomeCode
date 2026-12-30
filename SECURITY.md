@@ -6,7 +6,7 @@ HomeCode is a local-first coding agent intended for supervised use. We take secu
 
 Please report vulnerabilities privately through GitHub Security Advisories for this repository:
 
-https://github.com/AlexanderKyng/homecode/security/advisories/new
+https://github.com/AlexanderKyng/HomeCode/security/advisories/new
 
 Do not open a public issue, discussion, or pull request for an undisclosed vulnerability.
 

@@ -19,7 +19,7 @@ edition = "2024"
 rust-version = "1.95"
 license = "MIT"
 authors = ["HomeCode Contributors"]
-repository = "https://github.com/AlexanderKyng/homecode"
+repository = "https://github.com/AlexanderKyng/HomeCode"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

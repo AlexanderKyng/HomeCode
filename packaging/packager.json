@@ -5,7 +5,7 @@
   "identifier": "ai.homecode.desktop",
   "description": "Fast, local-first AI coding agent with native Rust GUI, TUI, and CLI",
   "publisher": "HomeCode Contributors",
-  "homepage": "https://github.com/AlexanderKyng/homecode",
+  "homepage": "https://github.com/AlexanderKyng/HomeCode",
   "license": "MIT",
   "outDir": "target/packages",
   "binaries": [

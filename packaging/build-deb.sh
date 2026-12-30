@@ -57,7 +57,7 @@ Conflicts: homecode-dev
 Replaces: homecode-dev
 Breaks: homecode-dev
 Provides: homecode-dev
-Homepage: https://github.com/AlexanderKyng/homecode
+Homepage: https://github.com/AlexanderKyng/HomeCode
 Description: Local-first AI coding agent with native Rust GUI, TUI and CLI
  HomeCode is a local-first AI coding agent with a native Rust/Iced desktop
  GUI, lightweight TUI, headless CLI and HTTP/SSE server.
