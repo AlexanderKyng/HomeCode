@@ -545,6 +545,7 @@ pub(crate) fn new_session_composer<'a>(state: &'a GuiState, p: Palette) -> Eleme
             left: 18.0,
         })
         .size(14.0)
+        .font(Font::with_name("Google Sans Flex"))
         .wrapping(Wrapping::WordOrGlyph)
         .height(Length::Fixed(editor_height))
         .style(theme::composer_editor_new(p));

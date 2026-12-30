@@ -2,7 +2,7 @@
 Name=HomeCode
 GenericName=AI Coding Agent
 Comment=Fast, local-first AI coding assistant in Rust
-Exec=homecode gui %F
+Exec=/usr/bin/homecode gui %F
 Icon=homecode
 Terminal=false
 Type=Application

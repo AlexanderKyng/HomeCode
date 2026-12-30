@@ -69,7 +69,7 @@ pub(crate) fn popup<'a>(state: &'a GuiState, tab: SettingsTab) -> Element<'a, Ap
         settings_tab(tab, SettingsTab::Appearance, "Appearance", "spark", p),
         vertical_space().height(Length::Fill),
         container(
-            text(format!("HomeCode v{}", env!("CARGO_PKG_VERSION")))
+            text(format!("HomeCode v{}-dev", env!("CARGO_PKG_VERSION")))
                 .size(11.0)
                 .color(p.muted)
         )
@@ -499,48 +499,6 @@ fn appearance_tab<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
         "System Mono"
     };
 
-    let theme_row = container(
-        row![
-            column![
-                text("Color theme").size(13.0).color(p.ink).font(Font {
-                    weight: iced::font::Weight::Semibold,
-                    ..Font::DEFAULT
-                }),
-                text("Switch between HomeCode Light and Dark palettes.")
-                    .size(11.0)
-                    .color(p.muted),
-            ]
-            .spacing(4)
-            .width(Length::Fill),
-            button(
-                row![
-                    icons::icon(
-                        match state.scheme {
-                            crate::theme::ColorScheme::Light => "sun",
-                            crate::theme::ColorScheme::Dark => "moon",
-                        },
-                        p.ink,
-                        15.0
-                    ),
-                    text(match state.scheme {
-                        crate::theme::ColorScheme::Light => "Light",
-                        crate::theme::ColorScheme::Dark => "Dark",
-                    })
-                    .size(12.5)
-                    .color(p.ink),
-                ]
-                .spacing(7)
-                .align_y(Alignment::Center),
-            )
-            .padding([7, 12])
-            .on_press(AppMsg::ToggleTheme)
-            .style(theme::subtle_button(p)),
-        ]
-        .spacing(16)
-        .align_y(Alignment::Center),
-    )
-    .height(Length::Fixed(67.0));
-
     let ui_row = container(
         row![
             column![
@@ -597,7 +555,6 @@ fn appearance_tab<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
             "Tune the reading experience for this workspace.".to_string(),
             p,
         ),
-        with_top_line(theme_row.into(), p),
         with_top_line(ui_row.into(), p),
         with_top_line(code_row.into(), p),
     ]

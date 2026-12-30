@@ -7,7 +7,10 @@ cd "$ROOT_DIR"
 echo "Building release binary (CLI + TUI + GUI)..."
 cargo build --release -p homecode-cli
 
-if command -v cargo-packager >/dev/null 2>&1; then
+if command -v dpkg-deb >/dev/null 2>&1; then
+  echo "Packaging Debian .deb via packaging/build-deb.sh..."
+  "$ROOT_DIR/packaging/build-deb.sh"
+elif command -v cargo-packager >/dev/null 2>&1; then
   echo "Packaging installers via cargo-packager..."
   cargo packager --config packaging/packager.json --release
 elif command -v cargo-deb >/dev/null 2>&1; then

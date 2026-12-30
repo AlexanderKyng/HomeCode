@@ -418,7 +418,6 @@ impl Config {
         }
 
         if let Ok(inline) = std::env::var("HOMECODE_CONFIG_CONTENT")
-            .or_else(|_| std::env::var("OPENCODE_CONFIG_CONTENT"))
             && !inline.trim().is_empty()
         {
             let v = parse_jsonc_str("<env>", &inline, workspace_dir)?;

@@ -18,13 +18,11 @@ impl AppPaths {
         let proj = ProjectDirs::from("", "", "homecode");
 
         let data = env_path("HOMECODE_DATA_DIR")
-            .or_else(|| env_path("OPENCODE_DATA_DIR"))
             .or_else(|| env_path("XDG_DATA_HOME").map(|p| p.join("homecode")))
             .or_else(|| proj.as_ref().map(|p| p.data_local_dir().to_path_buf()))
             .unwrap_or_else(|| PathBuf::from(".homecode-data"));
 
         let config = env_path("HOMECODE_CONFIG_DIR")
-            .or_else(|| env_path("OPENCODE_CONFIG_DIR"))
             .or_else(|| env_path("XDG_CONFIG_HOME").map(|p| p.join("homecode")))
             .or_else(|| proj.as_ref().map(|p| p.config_dir().to_path_buf()))
             .unwrap_or_else(|| PathBuf::from(".homecode-config"));
@@ -56,7 +54,7 @@ impl AppPaths {
     }
 
     pub fn database_path(&self) -> PathBuf {
-        if let Some(override_path) = env_path("HOMECODE_DB").or_else(|| env_path("OPENCODE_DB")) {
+        if let Some(override_path) = env_path("HOMECODE_DB") {
             return override_path;
         }
         self.data.join("homecode.db")

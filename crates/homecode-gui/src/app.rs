@@ -400,6 +400,7 @@ pub fn run_gui(options: LaunchOptions) -> iced::Result {
 
     iced::application("HomeCode", GuiState::update, GuiState::view)
         .font(include_bytes!("../../../assets/Inter.ttf").as_slice())
+        .font(include_bytes!("../../../assets/GoogleSansFlex.ttf").as_slice())
         .font(include_bytes!("../../../assets/Montserrat-Regular.ttf").as_slice())
         .font(include_bytes!("../../../assets/Montserrat-Medium.ttf").as_slice())
         .font(include_bytes!("../../../assets/Montserrat-SemiBold.ttf").as_slice())

@@ -41,7 +41,6 @@ pub struct AuthStore {
 impl AuthStore {
     pub fn load(path: &Path) -> Result<Self, AuthError> {
         if let Ok(content) = std::env::var("HOMECODE_AUTH_CONTENT")
-            .or_else(|_| std::env::var("OPENCODE_AUTH_CONTENT"))
             && !content.trim().is_empty()
         {
             let entries: BTreeMap<String, AuthEntry> = serde_json::from_str(&content)?;

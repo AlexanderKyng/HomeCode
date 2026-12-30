@@ -372,7 +372,7 @@ pub(crate) fn left_sidebar<'a>(
                             ..Font::DEFAULT
                         }),
                     vertical_space().height(6),
-                    text(format!("HomeCode v{}", env!("CARGO_PKG_VERSION")))
+                    text(format!("HomeCode v{}-dev", env!("CARGO_PKG_VERSION")))
                         .size(12)
                         .color(p.muted),
                 ]
