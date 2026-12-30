@@ -92,20 +92,20 @@ pub(crate) fn view<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
                             }),
                         column![
                             text(title)
-                                .size(16.0)
+                                .size(18.0)
                                 .color(p.ink)
                                 .font(heading_font(iced::font::Weight::Bold))
                                 .width(Length::Fill)
                                 .wrapping(Wrapping::None),
                             row![
-                                text(agent).size(12.0).color(p.muted),
-                                text(project_name.clone()).size(12.0).color(p.muted),
+                                text(agent).size(14.0).color(p.muted),
+                                text(project_name.clone()).size(14.0).color(p.muted),
                                 text(format!(
                                     "{} · {} tokens",
                                     format_ts_short(session.time_updated),
                                     format_number(tokens)
                                 ))
-                                .size(12.0)
+                                .size(13.5)
                                 .color(p.muted)
                                 .font(mono_font()),
                             ]
@@ -116,7 +116,7 @@ pub(crate) fn view<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
                                 session.id.chars().take(10).collect::<String>(),
                                 format_ts_short(session.time_updated)
                             ))
-                            .size(11.0)
+                            .size(12.5)
                             .color(p.muted),
                         ]
                         .spacing(4)
@@ -155,12 +155,12 @@ pub(crate) fn view<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
             row![
                 column![
                     text("Ready")
-                        .size(17.0)
+                        .size(18.0)
                         .color(p.ink)
                         .font(heading_font(iced::font::Weight::Bold)),
-                    text("Start your first session").size(16.0).color(p.ink),
+                    text("Start your first session").size(18.0).color(p.ink),
                     text("Local-first AI engineering with native Rust speed")
-                        .size(12.0)
+                        .size(13.5)
                         .color(p.muted),
                 ]
                 .spacing(4)
@@ -219,7 +219,7 @@ pub(crate) fn view<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
                     .align_y(Alignment::Center),
                     column![
                         text(title)
-                            .size(12.0)
+                            .size(14.0)
                             .color(p.ink)
                             .font(Font {
                                 weight: iced::font::Weight::Semibold,
@@ -227,20 +227,20 @@ pub(crate) fn view<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
                             })
                             .width(Length::Fill)
                             .wrapping(Wrapping::None),
-                        text(agent).size(11.0).color(p.muted),
+                        text(agent).size(13.0).color(p.muted),
                     ]
                     .spacing(2)
                     .width(Length::FillPortion(105)),
                     column![
                         text(format!("Updated {}", format_ts_short(session.time_updated)))
-                            .size(12.0)
+                            .size(13.5)
                             .color(p.ink)
                             .font(Font {
                                 weight: iced::font::Weight::Semibold,
                                 ..Font::DEFAULT
                             }),
                         text(format!("{} tokens", format_number(tokens)))
-                            .size(11.0)
+                            .size(13.0)
                             .color(p.muted)
                             .font(mono_font()),
                     ]
@@ -248,7 +248,7 @@ pub(crate) fn view<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
                     .width(Length::FillPortion(55)),
                     row![
                         components::status_dot(status_color, 8.0),
-                        text(status).size(12.0).color(status_color),
+                        text(status).size(13.5).color(status_color),
                     ]
                     .spacing(7)
                     .align_y(Alignment::Center)
@@ -272,7 +272,7 @@ pub(crate) fn view<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
         row![
             row![
                 text("Recent sessions")
-                    .size(17.0)
+                    .size(18.0)
                     .color(p.ink)
                     .font(heading_font(iced::font::Weight::Bold)),
                 text(sessions.len().to_string())
@@ -286,7 +286,7 @@ pub(crate) fn view<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
             button(
                 row![
                     icons::icon("plus", p.ink, 14.0),
-                    text("New task").size(12.0).color(p.ink),
+                    text("New task").size(13.5).color(p.ink),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -324,14 +324,14 @@ pub(crate) fn view<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
                     }),
                 column![
                     text(project_name.clone())
-                        .size(13.0)
+                        .size(15.0)
                         .color(p.ink)
                         .font(Font {
                             weight: iced::font::Weight::Semibold,
                             ..Font::DEFAULT
                         }),
                     text(state.options.workspace_dir.display().to_string())
-                        .size(10.0)
+                        .size(12.0)
                         .color(p.muted)
                         .font(mono_font())
                         .width(Length::Fill)
@@ -361,7 +361,7 @@ pub(crate) fn view<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
                 row![
                     icons::icon("tasks", p.muted, 13.0),
                     text(format!("{} sessions", state.sessions.len()))
-                        .size(11.0)
+                        .size(13.0)
                         .color(p.muted),
                 ]
                 .spacing(7)
@@ -399,7 +399,7 @@ pub(crate) fn view<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
         row![
             row![
                 text("Projects")
-                    .size(17.0)
+                    .size(18.0)
                     .color(p.ink)
                     .font(heading_font(iced::font::Weight::Bold)),
                 text("1".to_string())
@@ -444,17 +444,17 @@ pub(crate) fn view<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
             .width(Length::Fixed(14.0)),
             icons::icon("file", p.muted, 14.0),
             text(file.path.clone())
-                .size(10.0)
+                .size(12.5)
                 .font(mono_font())
                 .color(p.muted)
                 .width(Length::Fill)
                 .wrapping(Wrapping::None),
             text(format!("+{}", file.additions))
-                .size(10.0)
+                .size(12.0)
                 .font(mono_font())
                 .color(p.green),
             text(format!("−{}", file.deletions))
-                .size(10.0)
+                .size(12.0)
                 .font(mono_font())
                 .color(p.red),
         ]
@@ -477,16 +477,16 @@ pub(crate) fn view<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
     }
     if files.is_empty() {
         file_list = file_list
-            .push(container(text("No file changes yet").size(11.0).color(p.muted)).padding([7, 1]));
+            .push(container(text("No file changes yet").size(13.0).color(p.muted)).padding([7, 1]));
     }
     let files_card = container(
         column![
             text("Files changed")
-                .size(17.0)
+                .size(18.0)
                 .color(p.ink)
                 .font(heading_font(iced::font::Weight::Bold)),
             text(format!("Scope: {scope}"))
-                .size(11.0)
+                .size(13.0)
                 .color(p.muted)
                 .wrapping(Wrapping::None),
             file_list,
@@ -535,7 +535,7 @@ pub(crate) fn view<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
                 action_list = action_list.push(
                     container(
                         row![
-                            text(time).size(10.0).color(p.muted).font(mono_font()),
+                            text(time).size(12.0).color(p.muted).font(mono_font()),
                             container(icons::icon("tool", Color::WHITE, 13.0))
                                 .width(23)
                                 .height(23)
@@ -547,13 +547,13 @@ pub(crate) fn view<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
                                     6.0
                                 )),
                             text(tool.clone())
-                                .size(10.0)
+                                .size(12.0)
                                 .color(p.ink)
                                 .font(mono_font())
                                 .width(Length::Fixed(60.0))
                                 .wrapping(Wrapping::None),
                             text(input)
-                                .size(10.0)
+                                .size(12.0)
                                 .color(p.muted)
                                 .font(mono_font())
                                 .width(Length::Fill)
@@ -574,13 +574,13 @@ pub(crate) fn view<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
     }
     if action_rows == 0 {
         action_list = action_list.push(
-            container(text("No recent tool activity").size(11.0).color(p.muted)).padding([7, 1]),
+            container(text("No recent tool activity").size(13.0).color(p.muted)).padding([7, 1]),
         );
     }
     let actions_card = container(
         column![
             text("Recent actions")
-                .size(17.0)
+                .size(18.0)
                 .color(p.ink)
                 .font(heading_font(iced::font::Weight::Bold)),
             action_list,
@@ -657,10 +657,10 @@ pub(crate) fn status_panel<'a>(state: &'a GuiState, width: f32) -> Element<'a, A
     let item = |label: &'a str, strong: String, small: String, p: Palette| -> Element<'a, AppMsg> {
         container(
             row![
-                container(text(label).size(12.0).color(p.muted)).width(82),
+                container(text(label).size(14.0).color(p.muted)).width(92),
                 column![
                     text(strong)
-                        .size(13.0)
+                        .size(15.0)
                         .color(p.ink)
                         .font(Font {
                             weight: iced::font::Weight::Semibold,
@@ -668,7 +668,7 @@ pub(crate) fn status_panel<'a>(state: &'a GuiState, width: f32) -> Element<'a, A
                         })
                         .width(Length::Fill)
                         .wrapping(Wrapping::None),
-                    text(small).size(11.0).color(p.muted),
+                    text(small).size(12.5).color(p.muted),
                 ]
                 .spacing(4)
                 .width(Length::Fill),
@@ -693,17 +693,17 @@ pub(crate) fn status_panel<'a>(state: &'a GuiState, width: f32) -> Element<'a, A
             container(
                 row![
                     text(file.status.clone())
-                        .size(11.0)
+                        .size(13.0)
                         .color(p.blue)
                         .width(Length::Fixed(13.0)),
                     text(file.path.clone())
-                        .size(10.0)
+                        .size(12.5)
                         .font(mono_font())
                         .color(p.muted)
                         .width(Length::Fill)
                         .wrapping(Wrapping::None),
                     text(format!("+{} −{}", file.additions, file.deletions))
-                        .size(10.0)
+                        .size(12.0)
                         .font(mono_font())
                         .color(p.muted),
                 ]
@@ -719,7 +719,7 @@ pub(crate) fn status_panel<'a>(state: &'a GuiState, width: f32) -> Element<'a, A
         container(
             row![
                 text("Workspace status")
-                    .size(17.0)
+                    .size(18.0)
                     .color(p.ink)
                     .font(heading_font(iced::font::Weight::Bold)),
                 horizontal_space(),
@@ -802,7 +802,7 @@ pub(crate) fn status_panel<'a>(state: &'a GuiState, width: f32) -> Element<'a, A
         vertical_space().height(17),
         row![
             text("Files changed")
-                .size(15.0)
+                .size(17.0)
                 .color(p.ink)
                 .font(heading_font(iced::font::Weight::Bold)),
             horizontal_space(),

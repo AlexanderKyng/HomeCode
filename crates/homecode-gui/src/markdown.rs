@@ -49,7 +49,7 @@ pub fn render_markdown<'a, M: 'a + Clone + 'static>(source: &str, p: Palette) ->
                 }
                 code_col = code_col.push(
                     text(code)
-                        .size(12.0)
+                        .size(13.5)
                         .font(mono_font())
                         .wrapping(Wrapping::WordOrGlyph)
                         .color(p.ink),
@@ -65,7 +65,7 @@ pub fn render_markdown<'a, M: 'a + Clone + 'static>(source: &str, p: Palette) ->
                 col = col.push(
                     row![
                         text(marker).size(14.0).color(p.muted),
-                        inline_text(item, 14.0, p),
+                        inline_text(item, 15.5, p),
                     ]
                     .spacing(8)
                     .width(Length::Fill),
@@ -73,7 +73,7 @@ pub fn render_markdown<'a, M: 'a + Clone + 'static>(source: &str, p: Palette) ->
             }
             Block::Quote(content) => {
                 col = col.push(
-                    container(text(content).size(13.5).color(p.muted).width(Length::Fill))
+                    container(text(content).size(14.5).color(p.muted).width(Length::Fill))
                         .padding([2, 12])
                         .width(Length::Fill)
                         .style(move |_| container::Style {
@@ -95,7 +95,7 @@ pub fn render_markdown<'a, M: 'a + Clone + 'static>(source: &str, p: Palette) ->
                 );
             }
             Block::Paragraph(content) => {
-                col = col.push(inline_text(content, 14.0, p));
+                col = col.push(inline_text(content, 15.5, p));
             }
         }
     }

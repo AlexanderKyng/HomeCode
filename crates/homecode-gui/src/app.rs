@@ -308,6 +308,7 @@ pub enum AppMsg {
     Tick,
     Escape,
     WindowResized(window::Id, Size),
+    DragWindow,
     MinimizeWindow,
     ToggleMaximizeWindow,
     CloseWindow,
@@ -392,9 +393,11 @@ pub fn run_gui(options: LaunchOptions) -> iced::Result {
     let icon =
         window::icon::from_file_data(include_bytes!("../../../assets/homecode-512.png"), None).ok();
     let window_settings = window::Settings {
-        size: Size::new(1448.0, 986.0),
+        size: Size::new(1380.0, 964.0),
         min_size: Some(Size::new(920.0, 600.0)),
         icon,
+        decorations: false,
+        transparent: true,
         ..Default::default()
     };
 
@@ -443,11 +446,7 @@ impl GuiState {
             persisted: persisted.clone(),
             engine: None,
             init_error: None,
-            screen: if options.initial_session.is_some() {
-                Screen::Agent
-            } else {
-                Screen::NewSession
-            },
+            screen: Screen::Agent,
             scheme: persisted.scheme,
             left_open: persisted.left_open,
             right_open: persisted.right_open,
@@ -485,8 +484,8 @@ impl GuiState {
             now_ms: chrono::Utc::now().timestamp_millis(),
             now_instant: Instant::now(),
             window_id: None,
-            window_width: 1448.0,
-            window_height: 986.0,
+            window_width: 1380.0,
+            window_height: 964.0,
             window_maximized: false,
             feed_scroll_id: scrollable::Id::unique(),
         };
@@ -501,7 +500,7 @@ impl GuiState {
                 AppMsg::EngineReady,
             ),
             window::get_latest().map(|id| match id {
-                Some(id) => AppMsg::WindowResized(id, Size::new(1448.0, 986.0)),
+                Some(id) => AppMsg::WindowResized(id, Size::new(1380.0, 964.0)),
                 None => AppMsg::Noop,
             }),
         ]);
@@ -757,10 +756,24 @@ impl GuiState {
     }
 
     fn iced_theme(&self) -> Theme {
-        match self.scheme {
-            ColorScheme::Light => Theme::Light,
-            ColorScheme::Dark => Theme::Dark,
-        }
+        let colors = self.palette();
+        let mut palette = if colors.dark {
+            iced::theme::Palette::DARK
+        } else {
+            iced::theme::Palette::LIGHT
+        };
+        palette.background = iced::Color::TRANSPARENT;
+        palette.text = colors.ink;
+        palette.primary = colors.blue;
+        palette.danger = colors.red;
+        Theme::custom(
+            if colors.dark {
+                "HomeCode Dark".to_string()
+            } else {
+                "HomeCode Light".to_string()
+            },
+            palette,
+        )
     }
 
     pub(crate) fn palette(&self) -> Palette {
@@ -819,6 +832,12 @@ impl GuiState {
                 self.window_id = Some(id);
                 self.window_width = size.width;
                 self.window_height = size.height;
+                Task::none()
+            }
+            AppMsg::DragWindow => {
+                if let Some(id) = self.window_id {
+                    return window::drag::<AppMsg>(id);
+                }
                 Task::none()
             }
             AppMsg::MinimizeWindow => {
@@ -1179,7 +1198,7 @@ impl GuiState {
                 self.messages.clear();
                 self.todos.clear();
                 self.session_status = SessionStatus::Idle;
-                self.screen = Screen::NewSession;
+                self.screen = Screen::Agent;
                 self.settings_open = false;
                 self.error_banner = None;
                 self.follow_bottom = true;

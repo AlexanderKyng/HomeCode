@@ -27,7 +27,7 @@ pub(crate) fn popup<'a>(state: &'a GuiState, tab: SettingsTab) -> Element<'a, Ap
             ]
             .spacing(3),
             horizontal_space(),
-            button(icons::icon("close", p.muted, 19.0))
+            button(icons::button_icon("close", p.muted, 19.0))
                 .width(36)
                 .height(36)
                 .padding(0)
@@ -70,7 +70,7 @@ pub(crate) fn popup<'a>(state: &'a GuiState, tab: SettingsTab) -> Element<'a, Ap
         vertical_space().height(Length::Fill),
         container(
             text(format!("HomeCode v{}-dev", env!("CARGO_PKG_VERSION")))
-                .size(11.0)
+                .size(12.0)
                 .color(p.muted)
         )
         .padding(Padding {
@@ -156,26 +156,30 @@ fn settings_tab<'a>(
     let selected = current == tab;
     let icon_color = if selected { p.blue } else { p.muted };
     button(
-        row![
-            icons::icon(icon, icon_color, 17.0),
-            text(label)
-                .size(13.0)
-                .color(if selected { p.ink } else { p.muted })
-                .font(Font {
-                    weight: if selected {
-                        iced::font::Weight::Semibold
-                    } else {
-                        iced::font::Weight::Medium
-                    },
-                    ..Font::DEFAULT
-                }),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center),
+        container(
+            row![
+                icons::icon(icon, icon_color, 17.0),
+                text(label)
+                    .size(13.0)
+                    .color(if selected { p.ink } else { p.muted })
+                    .font(Font {
+                        weight: if selected {
+                            iced::font::Weight::Semibold
+                        } else {
+                            iced::font::Weight::Medium
+                        },
+                        ..Font::DEFAULT
+                    }),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .align_x(Alignment::Start),
     )
     .width(Length::Fill)
     .height(Length::Fixed(40.0))
-    .padding([0, 11])
+    .padding([0, 9])
     .on_press(AppMsg::SetSettingsTab(tab))
     .style(move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
@@ -201,10 +205,10 @@ fn settings_tab<'a>(
 fn group_heading<'a>(title: &'a str, description: String, p: Palette) -> Element<'a, AppMsg> {
     column![
         text(title)
-            .size(18.0)
+            .size(19.0)
             .color(p.ink)
             .font(heading_font(iced::font::Weight::Bold)),
-        text(description).size(12.0).color(p.muted),
+        text(description).size(13.5).color(p.muted),
     ]
     .spacing(5)
     .padding(Padding {
@@ -240,11 +244,11 @@ fn toggle_row<'a>(
         container(
             row![
                 column![
-                    text(title).size(13.0).color(p.ink).font(Font {
+                    text(title).size(14.5).color(p.ink).font(Font {
                         weight: iced::font::Weight::Semibold,
                         ..Font::DEFAULT
                     }),
-                    text(description).size(11.0).color(p.muted),
+                    text(description).size(12.5).color(p.muted),
                 ]
                 .spacing(4)
                 .width(Length::Fill),
@@ -330,16 +334,16 @@ fn providers_tab<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
         Some(&state.selected_model),
         AppMsg::SelectModel,
     )
-    .text_size(12.0)
-    .padding([5, 9])
+    .text_size(13.5)
+    .padding([6, 10])
     .style(theme::pick_list_style(p));
     let agent_picker = pick_list(
         state.available_agents.as_slice(),
         Some(&state.selected_agent),
         AppMsg::SelectAgent,
     )
-    .text_size(12.0)
-    .padding([5, 9])
+    .text_size(13.5)
+    .padding([6, 10])
     .style(theme::pick_list_style(p));
 
     let mut col = column![
@@ -352,7 +356,7 @@ fn providers_tab<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
             container(
                 row![
                     column![
-                        text("Active model").size(13.0).color(p.ink).font(Font {
+                        text("Active model").size(14.5).color(p.ink).font(Font {
                             weight: iced::font::Weight::Semibold,
                             ..Font::DEFAULT
                         }),
@@ -375,7 +379,7 @@ fn providers_tab<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
             container(
                 row![
                     column![
-                        text("Active agent").size(13.0).color(p.ink).font(Font {
+                        text("Active agent").size(14.5).color(p.ink).font(Font {
                             weight: iced::font::Weight::Semibold,
                             ..Font::DEFAULT
                         }),
@@ -396,7 +400,7 @@ fn providers_tab<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
         ),
         container(
             row![
-                text("Providers").size(13.0).color(p.ink).font(Font {
+                text("Providers").size(14.5).color(p.ink).font(Font {
                     weight: iced::font::Weight::Semibold,
                     ..Font::DEFAULT
                 }),
@@ -450,12 +454,12 @@ fn providers_tab<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
                                     8.0
                                 )),
                             column![
-                                text(name).size(12.0).color(p.ink).font(Font {
+                                text(name).size(14.0).color(p.ink).font(Font {
                                     weight: iced::font::Weight::Semibold,
                                     ..Font::DEFAULT
                                 }),
                                 text(format!("{count} models available"))
-                                    .size(11.0)
+                                    .size(12.5)
                                     .color(p.muted),
                             ]
                             .spacing(2),
@@ -474,7 +478,7 @@ fn providers_tab<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
     col = col.push(
         container(
             text("Provider credentials and model selection are managed by the active HomeCode engine.")
-                .size(12.0)
+                .size(13.5)
                 .color(p.muted),
         )
         .padding(12)
@@ -502,12 +506,12 @@ fn appearance_tab<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
     let ui_row = container(
         row![
             column![
-                text("Interface font").size(13.0).color(p.ink).font(Font {
+                text("Interface font").size(14.5).color(p.ink).font(Font {
                     weight: iced::font::Weight::Semibold,
                     ..Font::DEFAULT
                 }),
                 text("Choose the font used for HomeCode controls and labels.")
-                    .size(11.0)
+                    .size(12.5)
                     .color(p.muted),
             ]
             .spacing(4)
@@ -515,8 +519,8 @@ fn appearance_tab<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
             pick_list(UI_OPTIONS, Some(ui_selected), |value: &str| {
                 AppMsg::SetUiFont(value.to_string())
             })
-            .text_size(12.0)
-            .padding([5, 9])
+            .text_size(13.5)
+            .padding([6, 10])
             .style(theme::pick_list_style(p)),
         ]
         .spacing(16)
@@ -527,12 +531,12 @@ fn appearance_tab<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
     let code_row = container(
         row![
             column![
-                text("Code font").size(13.0).color(p.ink).font(Font {
+                text("Code font").size(14.5).color(p.ink).font(Font {
                     weight: iced::font::Weight::Semibold,
                     ..Font::DEFAULT
                 }),
                 text("Choose the font used for paths and code.")
-                    .size(11.0)
+                    .size(12.5)
                     .color(p.muted),
             ]
             .spacing(4)
@@ -540,8 +544,8 @@ fn appearance_tab<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
             pick_list(CODE_OPTIONS, Some(code_selected), |value: &str| {
                 AppMsg::SetCodeFont(value.to_string())
             })
-            .text_size(12.0)
-            .padding([5, 9])
+            .text_size(13.5)
+            .padding([6, 10])
             .style(theme::pick_list_style(p)),
         ]
         .spacing(16)

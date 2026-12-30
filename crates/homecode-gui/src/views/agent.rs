@@ -27,7 +27,7 @@ pub(crate) fn view<'a>(state: &'a GuiState) -> Element<'a, AppMsg> {
     let title = state.active_title();
     let heading = container(
         text(title)
-            .size((state.window_width * 0.021).clamp(25.0, 36.0))
+            .size((state.window_width * 0.0225).clamp(25.0, 36.0))
             .font(heading_font(iced::font::Weight::Black))
             .color(p.ink)
             .wrapping(Wrapping::None),
@@ -64,32 +64,32 @@ fn toolbar<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
     let metrics = row![
         column![
             text(format_token_metric(usage.tokens))
-                .size(14.0)
+                .size(16.0)
                 .color(p.ink)
                 .font(Font {
                     family: iced::font::Family::Monospace,
                     weight: iced::font::Weight::Bold,
                     ..Font::DEFAULT
                 }),
-            text("Tokens").size(11.0).color(p.muted),
+            text("Tokens").size(12.5).color(p.muted),
         ]
         .spacing(2)
         .align_x(Alignment::Center)
-        .width(Length::Fixed(58.0)),
+        .width(Length::Fixed(66.0)),
         column![
             text(state.elapsed_label())
-                .size(14.0)
+                .size(16.0)
                 .color(p.ink)
                 .font(Font {
                     family: iced::font::Family::Monospace,
                     weight: iced::font::Weight::Bold,
                     ..Font::DEFAULT
                 }),
-            text("Elapsed").size(11.0).color(p.muted),
+            text("Elapsed").size(12.5).color(p.muted),
         ]
         .spacing(2)
         .align_x(Alignment::Center)
-        .width(Length::Fixed(58.0)),
+        .width(Length::Fixed(66.0)),
     ]
     .spacing(18)
     .align_y(Alignment::Center);
@@ -111,8 +111,8 @@ fn toolbar<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
             .spacing(8)
             .align_y(Alignment::Center),
         )
-        .height(37)
-        .padding([0, 14])
+        .height(40)
+        .padding([0, 16])
         .on_press(AppMsg::SwitchConversationTab(ConversationTab::Messages))
         .style(theme::pill_button(
             p,
@@ -134,8 +134,8 @@ fn toolbar<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
             .spacing(8)
             .align_y(Alignment::Center),
         )
-        .height(37)
-        .padding([0, 14])
+        .height(40)
+        .padding([0, 16])
         .on_press(AppMsg::SwitchConversationTab(ConversationTab::Edits))
         .style(theme::pill_button(
             p,
@@ -319,7 +319,7 @@ fn edits_panel<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
         let row_button = button(
             row![
                 text(file.status.clone())
-                    .size(12.0)
+                    .size(14.0)
                     .color(status_color)
                     .font(Font {
                         weight: iced::font::Weight::Semibold,
@@ -327,13 +327,13 @@ fn edits_panel<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
                     })
                     .width(Length::Fixed(18.0)),
                 text(file.path.clone())
-                    .size(12.0)
+                    .size(14.0)
                     .font(mono_font())
                     .color(p.muted)
                     .width(Length::Fill)
                     .wrapping(Wrapping::None),
                 text(format!("+{} −{}", file.additions, file.deletions))
-                    .size(10.0)
+                    .size(12.0)
                     .font(mono_font())
                     .color(p.muted),
             ]
@@ -354,7 +354,7 @@ fn edits_panel<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
         let mut item = column![
             container(row_button)
                 .width(Length::Fill)
-                .height(Length::Fixed(38.0))
+                .height(Length::Fixed(42.0))
                 .padding(0),
             container(text("").size(1))
                 .width(Length::Fill)
@@ -401,7 +401,7 @@ fn edits_panel<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
         feed = feed.push(
             container(
                 text("No files changed in this task yet.")
-                    .size(13.0)
+                    .size(14.5)
                     .color(p.muted),
             )
             .padding([18, 2]),
@@ -514,7 +514,7 @@ pub(crate) fn task_context<'a>(state: &'a GuiState, width: f32) -> Element<'a, A
         usage.model_label.clone()
     };
     let provider_label = if usage.provider_label.is_empty() {
-        state.selected_agent.clone()
+        "Configured provider".to_string()
     } else {
         usage.provider_label.clone()
     };
@@ -527,8 +527,8 @@ pub(crate) fn task_context<'a>(state: &'a GuiState, width: f32) -> Element<'a, A
                     .color(p.ink)
                     .font(heading_font(iced::font::Weight::Bold)),
                 horizontal_space(),
-                button(text("Change").size(13.0).color(p.ink))
-                    .padding([5, 13])
+                button(text("Change").size(15.0).color(p.ink))
+                    .padding([6, 14])
                     .on_press(AppMsg::OpenSettings(SettingsTab::Providers))
                     .style(move |_, status| {
                         let hovered =
@@ -546,20 +546,35 @@ pub(crate) fn task_context<'a>(state: &'a GuiState, width: f32) -> Element<'a, A
             ]
             .align_y(Alignment::Center),
             row![
-                container(text("").size(1))
-                    .width(Length::Fixed(13.0))
-                    .height(Length::Fixed(13.0))
-                    .style(move |_| container::Style {
-                        background: Some(p.ink.into()),
-                        border: Border {
-                            color: p.ink,
-                            width: 1.6,
-                            radius: 999.0.into(),
-                        },
-                        ..Default::default()
-                    }),
+                container(
+                    container(text("").size(1))
+                        .width(Length::Fixed(6.0))
+                        .height(Length::Fixed(6.0))
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center)
+                        .style(move |_| container::Style {
+                            background: Some(p.ink.into()),
+                            border: Border {
+                                radius: 999.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }),
+                )
+                .width(Length::Fixed(15.0))
+                .height(Length::Fixed(15.0))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .style(move |_| container::Style {
+                    border: Border {
+                        color: p.ink,
+                        width: 1.8,
+                        radius: 999.0.into(),
+                    },
+                    ..Default::default()
+                }),
                 text(model_label)
-                    .size(16.0)
+                    .size(20.0)
                     .color(p.ink)
                     .font(Font {
                         weight: iced::font::Weight::Bold,
@@ -571,7 +586,7 @@ pub(crate) fn task_context<'a>(state: &'a GuiState, width: f32) -> Element<'a, A
             .spacing(10)
             .align_y(Alignment::Center)
             .width(Length::Fill),
-            container(text(provider_label).size(13.0).color(p.muted)).padding(Padding {
+            container(text(provider_label).size(16.0).color(p.muted)).padding(Padding {
                 top: 0.0,
                 right: 0.0,
                 bottom: 0.0,
@@ -604,8 +619,8 @@ pub(crate) fn task_context<'a>(state: &'a GuiState, width: f32) -> Element<'a, A
             ),
             homecode_core::ir::TodoStatus::InProgress => (
                 container(text("").size(1))
-                    .width(11)
-                    .height(11)
+                    .width(13)
+                    .height(13)
                     .style(move |_| container::Style {
                         background: Some(p.blue.into()),
                         border: Border {
@@ -625,8 +640,8 @@ pub(crate) fn task_context<'a>(state: &'a GuiState, width: f32) -> Element<'a, A
             ),
             homecode_core::ir::TodoStatus::Pending => (
                 container(text("").size(1))
-                    .width(12)
-                    .height(12)
+                    .width(14)
+                    .height(14)
                     .style(move |_| container::Style {
                         border: Border {
                             color: p.border,
@@ -661,9 +676,6 @@ pub(crate) fn task_context<'a>(state: &'a GuiState, width: f32) -> Element<'a, A
             .align_y(Alignment::Center),
         );
     }
-    if state.todos.is_empty() {
-        todos = todos.push(text("No active TODO items").size(12.0).color(p.muted));
-    }
     let todo_section = container(
         column![
             row![
@@ -673,7 +685,7 @@ pub(crate) fn task_context<'a>(state: &'a GuiState, width: f32) -> Element<'a, A
                     .font(heading_font(iced::font::Weight::Bold)),
                 horizontal_space(),
                 text(format!("{} / {}", done_count, state.todos.len()))
-                    .size(13.0)
+                    .size(15.0)
                     .color(p.blue)
                     .font(Font {
                         weight: iced::font::Weight::Semibold,
@@ -708,7 +720,7 @@ pub(crate) fn task_context<'a>(state: &'a GuiState, width: f32) -> Element<'a, A
             container(
                 row![
                     text(file.status.clone())
-                        .size(12.0)
+                        .size(13.5)
                         .color(status_color)
                         .font(Font {
                             weight: iced::font::Weight::Semibold,
@@ -716,13 +728,13 @@ pub(crate) fn task_context<'a>(state: &'a GuiState, width: f32) -> Element<'a, A
                         })
                         .width(Length::Fixed(13.0)),
                     text(file.path.clone())
-                        .size(12.0)
+                        .size(13.5)
                         .font(mono_font())
                         .color(p.muted)
                         .width(Length::Fill)
                         .wrapping(Wrapping::None),
                     text(format!("+{} −{}", file.additions, file.deletions))
-                        .size(10.0)
+                        .size(11.5)
                         .font(mono_font())
                         .color(p.muted),
                 ]
@@ -730,11 +742,8 @@ pub(crate) fn task_context<'a>(state: &'a GuiState, width: f32) -> Element<'a, A
                 .align_y(Alignment::Center)
                 .width(Length::Fill),
             )
-            .height(Length::Fixed(31.0)),
+            .height(Length::Fixed(34.0)),
         );
-    }
-    if files.is_empty() {
-        file_rows = file_rows.push(text("No files changed").size(12.0).color(p.muted));
     }
     let files_section = container(
         column![
@@ -744,7 +753,7 @@ pub(crate) fn task_context<'a>(state: &'a GuiState, width: f32) -> Element<'a, A
                     .color(p.ink)
                     .font(heading_font(iced::font::Weight::Bold)),
                 horizontal_space(),
-                text(files.len().to_string()).size(12.0).color(p.muted),
+                text(files.len().to_string()).size(14.0).color(p.muted),
             ]
             .align_y(Alignment::Center),
             row![
@@ -754,7 +763,7 @@ pub(crate) fn task_context<'a>(state: &'a GuiState, width: f32) -> Element<'a, A
                 text(format!("{created_count} created"))
                     .size(12.0)
                     .color(p.muted),
-                text(format!("{deleted} deleted")).size(12.0).color(p.muted),
+                text(format!("{deleted} deleted")).size(14.5).color(p.muted),
             ]
             .spacing(12),
             file_rows,
@@ -789,11 +798,11 @@ pub(crate) fn task_context<'a>(state: &'a GuiState, width: f32) -> Element<'a, A
                 .style(theme::progress_bar_style(p)),
             row![
                 text(format!("{} tokens", format_number(usage.tokens)))
-                    .size(12.0)
+                    .size(14.5)
                     .color(p.muted),
                 horizontal_space(),
                 text(format!("{} max", format_number(usage.limit)))
-                    .size(12.0)
+                    .size(14.5)
                     .color(p.muted),
             ]
             .width(Length::Fill),
@@ -866,7 +875,7 @@ pub(crate) fn task_context<'a>(state: &'a GuiState, width: f32) -> Element<'a, A
 
 fn meta_custom<'a>(label: &'a str, value: Element<'a, AppMsg>, p: Palette) -> Element<'a, AppMsg> {
     row![
-        container(text(label).size(13.0).color(p.muted)).width(84),
+        container(text(label).size(15.5).color(p.muted)).width(98),
         value,
     ]
     .spacing(10)

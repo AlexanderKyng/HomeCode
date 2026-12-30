@@ -141,6 +141,30 @@ impl Palette {
     }
 }
 
+pub fn window_surface(p: Palette, radius: f32) -> container::Style {
+    container::Style {
+        background: Some(p.app_bg.into()),
+        border: Border {
+            color: p.border,
+            width: 1.0,
+            radius: radius.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn scrim_rounded(p: Palette, radius: f32) -> container::Style {
+    container::Style {
+        background: Some(p.overlay.into()),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: radius.into(),
+        },
+        ..Default::default()
+    }
+}
+
 pub fn plain_bg(bg: Color) -> container::Style {
     container::Style {
         background: Some(bg.into()),
@@ -425,9 +449,7 @@ pub fn send_button(p: Palette) -> impl Fn(&iced::Theme, button::Status) -> butto
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
             background: Some(
-                if disabled {
-                    p.submit_disabled
-                } else if hovered {
+                if hovered && !disabled {
                     Color::from_rgba(
                         p.button_bg.r + 0.08,
                         p.button_bg.g + 0.08,

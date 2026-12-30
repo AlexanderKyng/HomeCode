@@ -34,19 +34,19 @@ pub(crate) fn meta_row<'a>(
     mono: bool,
 ) -> Element<'a, AppMsg> {
     let value_text = text(value.clone())
-        .size(if mono { 12.0 } else { 14.0 })
+        .size(if mono { 15.0 } else { 16.5 })
         .color(p.ink)
         .font(if mono {
             mono_font()
         } else {
             Font {
-                weight: Weight::Medium,
+                weight: Weight::Semibold,
                 ..Font::DEFAULT
             }
         })
         .width(Length::Fill);
     row![
-        container(text(label).size(13).color(p.muted)).width(84),
+        container(text(label).size(15.5).color(p.muted)).width(98),
         value_text,
     ]
     .spacing(10)
@@ -81,7 +81,7 @@ pub(crate) fn question_dock<'a>(
         icons::icon("question", p.blue, 18.0),
         column![
             if def.header.is_empty() {
-                text("Question").size(12.0).color(p.blue).font(Font {
+                text("Question").size(13.0).color(p.blue).font(Font {
                     weight: Weight::Semibold,
                     ..Font::DEFAULT
                 })
@@ -95,12 +95,12 @@ pub(crate) fn question_dock<'a>(
                     })
             },
             text(format!("Question {} of {}", tab + 1, total))
-                .size(11.5)
+                .size(12.5)
                 .color(p.muted),
         ]
         .spacing(1)
         .width(Length::Fill),
-        button(icons::icon("close", p.muted, 16.0))
+        button(icons::button_icon("close", p.muted, 16.0))
             .width(28)
             .height(28)
             .padding(0)
@@ -113,11 +113,11 @@ pub(crate) fn question_dock<'a>(
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
-    let mut content = column![header, text(def.question.clone()).size(15.0).color(p.ink)]
+    let mut content = column![header, text(def.question.clone()).size(16.5).color(p.ink)]
         .spacing(8)
         .width(Length::Fill);
     if !def.context.is_empty() {
-        content = content.push(text(def.context.clone()).size(12.5).color(p.muted));
+        content = content.push(text(def.context.clone()).size(14.0).color(p.muted));
     }
 
     let mut options = column![].spacing(6).width(Length::Fill);
@@ -154,7 +154,7 @@ pub(crate) fn question_dock<'a>(
         let label_col = column![
             row![
                 text(option.label.clone())
-                    .size(13.0)
+                    .size(14.5)
                     .color(p.ink)
                     .font(Font {
                         weight: Weight::Medium,
@@ -162,7 +162,7 @@ pub(crate) fn question_dock<'a>(
                     }),
                 if option.recommended {
                     Element::from(
-                        container(text("Recommended").size(10.0).color(p.blue))
+                        container(text("Recommended").size(11.0).color(p.blue))
                             .padding([2, 6])
                             .style(move |_| theme::surface(p.soft, Color::TRANSPARENT, 999.0)),
                     )
@@ -248,7 +248,7 @@ pub(crate) fn question_dock<'a>(
                 icons::icon("circle", if custom_on { p.blue } else { p.muted }, 16.0)
             },
             text("Type your own answer")
-                .size(13.0)
+                .size(14.5)
                 .color(p.ink)
                 .font(Font {
                     weight: Weight::Medium,
@@ -297,7 +297,7 @@ pub(crate) fn question_dock<'a>(
                         value,
                     })
                     .padding([8, 10])
-                    .size(13.0)
+                    .size(14.0)
                     .width(Length::Fill)
                     .style(theme::field_input(p)),
             );
@@ -310,14 +310,14 @@ pub(crate) fn question_dock<'a>(
     let footer: Element<'a, AppMsg> = if last {
         let rid = request_id.clone();
         row![
-            button(text("Dismiss").size(12.5).color(p.red))
+            button(text("Dismiss").size(13.5).color(p.red))
                 .padding([7, 13])
                 .on_press(AppMsg::QuestionReject {
                     request_id: request_id.clone(),
                 })
                 .style(theme::subtle_button(p)),
             horizontal_space(),
-            button(text("Submit answers").size(12.5).color(p.accent_ink))
+            button(text("Submit answers").size(13.5).color(p.accent_ink))
                 .padding([7, 14])
                 .on_press(AppMsg::QuestionSubmit { request_id: rid })
                 .style(theme::primary_button(p)),
@@ -330,14 +330,14 @@ pub(crate) fn question_dock<'a>(
         let next = tab + 1;
         let rid = request_id.clone();
         row![
-            button(text("Dismiss").size(12.5).color(p.red))
+            button(text("Dismiss").size(13.5).color(p.red))
                 .padding([7, 13])
                 .on_press(AppMsg::QuestionReject {
                     request_id: request_id.clone(),
                 })
                 .style(theme::subtle_button(p)),
             horizontal_space(),
-            button(text("Next →").size(12.5).color(p.accent_ink))
+            button(text("Next →").size(13.5).color(p.accent_ink))
                 .padding([7, 14])
                 .on_press(AppMsg::QuestionTabChanged {
                     request_id: rid,
@@ -374,7 +374,7 @@ pub(crate) fn permission_dock<'a>(
         row![
             icons::icon("shield", p.amber, 18.0),
             text(format!("Permission required: {}", permission.permission))
-                .size(14.0)
+                .size(15.5)
                 .color(p.ink)
                 .font(Font {
                     weight: Weight::Semibold,
@@ -394,7 +394,7 @@ pub(crate) fn permission_dock<'a>(
         body = body.push(
             container(
                 text(format!("$ {command}"))
-                    .size(12.0)
+                    .size(13.0)
                     .font(mono_font())
                     .color(p.ink),
             )
@@ -408,7 +408,7 @@ pub(crate) fn permission_dock<'a>(
         let preview: String = diff.lines().take(16).collect::<Vec<_>>().join("\n");
         body = body.push(render_unified_diff(&preview, p, 16));
     } else if let Some(reason) = permission.metadata.get("reason").and_then(|v| v.as_str()) {
-        body = body.push(text(reason).size(12.0).color(p.amber));
+        body = body.push(text(reason).size(13.5).color(p.amber));
     }
 
     let once_id = permission.id.clone();
@@ -416,21 +416,21 @@ pub(crate) fn permission_dock<'a>(
     let reject_id = permission.id.clone();
     body = body.push(
         row![
-            button(text("Allow once").size(12.5).color(p.accent_ink))
+            button(text("Allow once").size(13.5).color(p.accent_ink))
                 .padding([6, 12])
                 .on_press(AppMsg::ReplyPermission {
                     request_id: once_id,
                     reply: "once",
                 })
                 .style(theme::primary_button(p)),
-            button(text("Always allow").size(12.5))
+            button(text("Always allow").size(13.5))
                 .padding([6, 12])
                 .on_press(AppMsg::ReplyPermission {
                     request_id: always_id,
                     reply: "always",
                 })
                 .style(theme::subtle_button(p)),
-            button(text("Reject").size(12.5).color(p.red))
+            button(text("Reject").size(13.5).color(p.red))
                 .padding([6, 12])
                 .on_press(AppMsg::ReplyPermission {
                     request_id: reject_id,
@@ -454,8 +454,8 @@ pub(crate) fn permission_dock<'a>(
 pub(crate) fn agent_composer<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
     let p = state.palette();
     let line_count = state.composer_content.line_count().clamp(1, 5);
-    let editor_height = (line_count as f32 * 20.0 + 8.0).clamp(28.0, 110.0);
-    let total_height = (editor_height + 14.0).max(60.0);
+    let editor_height = (line_count as f32 * 22.0 + 8.0).clamp(30.0, 120.0);
+    let total_height = (editor_height + 14.0).max(62.0);
     let editor = text_editor(&state.composer_content)
         .placeholder("Message HomeCode or ask a question...")
         .on_action(AppMsg::ComposerAction)
@@ -478,7 +478,7 @@ pub(crate) fn agent_composer<'a>(state: &'a GuiState, width: f32) -> Element<'a,
             bottom: 4.0,
             left: 0.0,
         })
-        .size(15.0)
+        .size(16.0)
         .wrapping(Wrapping::WordOrGlyph)
         .height(Length::Fixed(editor_height))
         .style(theme::composer_editor(p));
@@ -487,14 +487,14 @@ pub(crate) fn agent_composer<'a>(state: &'a GuiState, width: f32) -> Element<'a,
     let cancelling = state.is_cancelling();
     let can_send = state.can_submit_prompt();
     let action_button = if sending {
-        button(icons::icon("stop", Color::WHITE, 18.0))
+        button(icons::button_icon("stop", Color::WHITE, 18.0))
             .width(44)
             .height(44)
             .padding(0)
             .on_press_maybe((!cancelling).then_some(AppMsg::CancelRun))
             .style(theme::send_button(p))
     } else {
-        button(icons::icon("send", Color::WHITE, 18.0))
+        button(icons::button_icon("send", Color::WHITE, 18.0))
             .width(44)
             .height(44)
             .padding(0)
@@ -544,7 +544,7 @@ pub(crate) fn new_session_composer<'a>(state: &'a GuiState, p: Palette) -> Eleme
             bottom: 10.0,
             left: 18.0,
         })
-        .size(14.0)
+        .size(15.5)
         .font(Font::with_name("Google Sans Flex"))
         .wrapping(Wrapping::WordOrGlyph)
         .height(Length::Fixed(editor_height))
@@ -555,9 +555,9 @@ pub(crate) fn new_session_composer<'a>(state: &'a GuiState, p: Palette) -> Eleme
         Some(&state.selected_agent),
         AppMsg::SelectAgent,
     )
-    .text_size(12.0)
-    .padding([5, 8])
-    .width(Length::Fixed(110.0))
+    .text_size(13.0)
+    .padding([6, 9])
+    .width(Length::Fixed(118.0))
     .style(theme::pick_list_style(p));
 
     let model_picker = pick_list(
@@ -565,14 +565,14 @@ pub(crate) fn new_session_composer<'a>(state: &'a GuiState, p: Palette) -> Eleme
         Some(&state.selected_model),
         AppMsg::SelectModel,
     )
-    .text_size(12.0)
-    .padding([5, 8])
-    .width(Length::Fixed(210.0))
+    .text_size(13.0)
+    .padding([6, 9])
+    .width(Length::Fixed(224.0))
     .style(theme::pick_list_style(p));
 
     let can_send = state.can_submit_prompt();
     let sending = state.is_sending();
-    let send_button = button(icons::icon("send", Color::WHITE, 18.0))
+    let send_button = button(icons::button_icon("send", Color::WHITE, 18.0))
         .width(34)
         .height(34)
         .padding(0)
@@ -588,7 +588,7 @@ pub(crate) fn new_session_composer<'a>(state: &'a GuiState, p: Palette) -> Eleme
             agent_picker,
             model_picker,
             text("Enter to send · Shift+Enter newline")
-                .size(11.0)
+                .size(12.0)
                 .color(p.new_muted),
             horizontal_space(),
             send_button,
@@ -650,7 +650,7 @@ pub(crate) fn message_view<'a>(
         if content.trim().is_empty() {
             return horizontal_space().height(0).into();
         }
-        let bubble = container(text(content).size(15.0).color(p.ink))
+        let bubble = container(text(content).size(16.0).color(p.ink))
             .max_width(max_bubble)
             .padding(Padding {
                 top: 11.0,
@@ -708,7 +708,7 @@ pub(crate) fn message_view<'a>(
                     has_content = true;
                     inner = inner.push(
                         text(format!("Patch applied: {}", files.join(", ")))
-                            .size(12.0)
+                            .size(13.5)
                             .color(p.green),
                     );
                 }
@@ -720,7 +720,7 @@ pub(crate) fn message_view<'a>(
                 inner = inner.push(
                     container(
                         text(format!("Subtask @{agent}: {description}"))
-                            .size(12.5)
+                            .size(14.0)
                             .color(p.blue),
                     )
                     .padding([8, 11])
@@ -736,7 +736,7 @@ pub(crate) fn message_view<'a>(
                     } else {
                         "— Context compacted —"
                     })
-                    .size(11.5)
+                    .size(13.0)
                     .color(p.muted),
                 );
             }
@@ -745,7 +745,7 @@ pub(crate) fn message_view<'a>(
                 has_content = true;
                 inner = inner.push(
                     text(format!("Attachment: {name} ({mime})"))
-                        .size(12.0)
+                        .size(13.5)
                         .color(p.muted),
                 );
             }
@@ -754,7 +754,7 @@ pub(crate) fn message_view<'a>(
     }
     if let Some(error) = &message.error {
         has_content = true;
-        inner = inner.push(text(error).size(13.0).color(p.red));
+        inner = inner.push(text(error).size(14.5).color(p.red));
     }
     if !has_content {
         return horizontal_space().height(0).into();
@@ -793,7 +793,7 @@ fn reasoning_card<'a>(
             }),
             horizontal_space(),
             text(format!("{} chars", thought.len()))
-                .size(11.5)
+                .size(12.5)
                 .color(p.muted),
             icons::icon(
                 if expanded {
@@ -817,7 +817,7 @@ fn reasoning_card<'a>(
     let mut col = column![header].spacing(0).width(Length::Fill);
     if expanded {
         col = col.push(
-            container(text(thought).size(12.5).color(p.muted).width(Length::Fill))
+            container(text(thought).size(14.0).color(p.muted).width(Length::Fill))
                 .padding([8, 11])
                 .width(Length::Fill)
                 .style(move |_| theme::surface(p.code_bg, p.border, 8.0)),
@@ -933,7 +933,7 @@ fn tool_card<'a>(
         row![
             icon_square,
             text(summary_text)
-                .size(15.0)
+                .size(16.0)
                 .color(if expanded { p.ink } else { p.muted })
                 .width(Length::Fill),
             icons::icon(
@@ -972,9 +972,9 @@ fn tool_card<'a>(
     if expanded {
         let details = column![
             column![
-                text("Input").size(12.0).color(p.muted),
+                text("Input").size(13.0).color(p.muted),
                 text(tool_input_display(&tool_state.input))
-                    .size(12.0)
+                    .size(13.0)
                     .font(mono_font())
                     .color(p.ink)
                     .wrapping(Wrapping::WordOrGlyph),
@@ -990,7 +990,7 @@ fn tool_card<'a>(
                         p.muted
                     }),
                 text(tool_result_display(tool_state))
-                    .size(13.0)
+                    .size(14.5)
                     .color(if tool_state.status == ToolStateKind::Error {
                         p.red
                     } else {
@@ -1001,9 +1001,9 @@ fn tool_card<'a>(
             .spacing(4)
             .width(Length::Fill),
             row![
-                text(duration).size(12.0).color(p.muted),
+                text(duration).size(13.0).color(p.muted),
                 text(status_lower(&tool_state.status))
-                    .size(12.0)
+                    .size(13.0)
                     .color(status_color),
             ]
             .spacing(8)
@@ -1066,7 +1066,7 @@ pub(crate) fn render_unified_diff<'a>(
         };
         col = col.push(
             text(line.to_string())
-                .size(11.5)
+                .size(13.0)
                 .font(mono_font())
                 .wrapping(Wrapping::WordOrGlyph)
                 .color(color),
@@ -1084,8 +1084,8 @@ pub(crate) fn error_banner<'a>(state: &'a GuiState, p: Palette, width: f32) -> E
     container(
         row![
             icons::icon("alert", p.red, 16.0),
-            text(err).size(12.5).color(p.red).width(Length::Fill),
-            button(text("Dismiss").size(12.0))
+            text(err).size(13.5).color(p.red).width(Length::Fill),
+            button(text("Dismiss").size(13.0))
                 .padding([4, 8])
                 .on_press(AppMsg::DismissError)
                 .style(theme::subtle_button(p)),

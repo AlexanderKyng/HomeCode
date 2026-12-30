@@ -4,7 +4,15 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-VERSION="${HOMECODE_VERSION:-0.1.0}"
+if [[ -z "${HOMECODE_VERSION:-}" ]]; then
+    if git -C "$ROOT_DIR" rev-parse --git-dir >/dev/null 2>&1; then
+        VERSION="0.1.0+git$(git -C "$ROOT_DIR" rev-list --count HEAD)"
+    else
+        VERSION="0.1.0"
+    fi
+else
+    VERSION="$HOMECODE_VERSION"
+fi
 ARCH="${HOMECODE_ARCH:-$(dpkg --print-architecture)}"
 OUT_DIR="${HOMECODE_OUT_DIR:-$ROOT_DIR/target/packages}"
 OUT_FILE="$OUT_DIR/homecode_${VERSION}_${ARCH}.deb"

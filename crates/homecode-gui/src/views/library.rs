@@ -50,11 +50,11 @@ pub(crate) fn view<'a>(state: &'a GuiState) -> Element<'a, AppMsg> {
                             .color(p.ink)
                             .font(heading_font(iced::font::Weight::Bold)),
                         horizontal_space(),
-                        text(subtitle).size(12.0).color(p.muted).font(mono_font()),
+                        text(subtitle).size(13.5).color(p.muted).font(mono_font()),
                     ]
                     .align_y(Alignment::Center)
                     .width(Length::Fill),
-                    text(body).size(13.0).color(p.muted),
+                    text(body).size(14.5).color(p.muted),
                 ]
                 .spacing(8)
                 .width(Length::Fill),

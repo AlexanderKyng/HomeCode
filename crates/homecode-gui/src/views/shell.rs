@@ -1,5 +1,5 @@
 use iced::widget::{
-    button, column, container, horizontal_space, row, text, text_input, vertical_space,
+    button, column, container, horizontal_space, mouse_area, row, text, text_input, vertical_space,
 };
 use iced::{Alignment, Background, Border, Color, Element, Font, Length, Padding};
 
@@ -69,7 +69,7 @@ pub(crate) fn topbar<'a>(state: &'a GuiState) -> Element<'a, AppMsg> {
                     Color::TRANSPARENT,
                     7.0
                 )),
-                button(icons::icon("close", p.muted, 16.0))
+                button(icons::button_icon("close", p.muted, 16.0))
                     .width(28)
                     .height(28)
                     .padding(0)
@@ -90,7 +90,7 @@ pub(crate) fn topbar<'a>(state: &'a GuiState) -> Element<'a, AppMsg> {
         .style(move |_| theme::surface(p.search_bg, Color::TRANSPARENT, 14.0))
         .into()
     } else {
-        button(icons::icon("search", p.muted, 20.0))
+        button(icons::button_icon("search", p.icon_color, 20.0))
             .width(40)
             .height(40)
             .padding(0)
@@ -99,14 +99,14 @@ pub(crate) fn topbar<'a>(state: &'a GuiState) -> Element<'a, AppMsg> {
             .into()
     };
 
-    let grid_button = button(icons::icon("grid", p.icon_color, 20.0))
+    let grid_button = button(icons::button_icon("grid", p.icon_color, 20.0))
         .width(40)
         .height(40)
         .padding(0)
         .on_press(AppMsg::ToggleRightPanel)
         .style(theme::icon_button(p));
 
-    let plus_button = button(icons::icon("plus", p.icon_color, 22.0))
+    let plus_button = button(icons::button_icon("plus", p.icon_color, 22.0))
         .width(40)
         .height(40)
         .padding(0)
@@ -141,16 +141,19 @@ pub(crate) fn topbar<'a>(state: &'a GuiState) -> Element<'a, AppMsg> {
         left: 3.0,
     }));
 
-    container(row![brand, right].spacing(20).align_y(Alignment::Center))
-        .width(Length::Fill)
-        .height(Length::Fixed(66.0))
-        .padding(Padding {
-            top: 0.0,
-            right: 38.0,
-            bottom: 0.0,
-            left: 20.0,
-        })
-        .into()
+    mouse_area(
+        container(row![brand, right].spacing(20).align_y(Alignment::Center))
+            .width(Length::Fill)
+            .height(Length::Fixed(66.0))
+            .padding(Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 20.0,
+            }),
+    )
+    .on_press(AppMsg::DragWindow)
+    .into()
 }
 
 fn window_button<'a>(
@@ -160,7 +163,7 @@ fn window_button<'a>(
     close: bool,
     p: Palette,
 ) -> Element<'a, AppMsg> {
-    button(icons::icon(icon, p.muted, 14.0))
+    button(icons::button_icon(icon, p.icon_color, 14.0))
         .width(46)
         .height(36)
         .padding(0)
@@ -180,7 +183,7 @@ fn window_button<'a>(
             } else if hovered {
                 (Some(Background::Color(p.nav_hover)), p.icon_color)
             } else {
-                (None, p.muted)
+                (None, p.icon_color)
             };
             button::Style {
                 background: bg,
@@ -265,7 +268,7 @@ pub(crate) fn left_sidebar<'a>(
                 ..Font::DEFAULT
             }),
             horizontal_space(),
-            button(icons::icon("chevron-left", p.muted, 17.0))
+            button(icons::button_icon("chevron-left", p.muted, 17.0))
                 .width(29)
                 .height(29)
                 .padding(0)
@@ -277,7 +280,7 @@ pub(crate) fn left_sidebar<'a>(
     } else {
         row![
             horizontal_space(),
-            button(icons::icon("chevron-right", p.muted, 17.0))
+            button(icons::button_icon("chevron-right", p.muted, 17.0))
                 .width(29)
                 .height(29)
                 .padding(0)
@@ -311,7 +314,7 @@ pub(crate) fn left_sidebar<'a>(
                         ..Font::DEFAULT
                     }),
                     horizontal_space(),
-                    button(icons::icon("plus", p.muted, 16.0))
+                    button(icons::button_icon("plus", p.muted, 16.0))
                         .width(29)
                         .height(29)
                         .padding(0)
@@ -446,8 +449,8 @@ fn nav_item<'a>(
     if !open {
         return button(
             container(icon_el)
-                .width(36)
-                .height(48)
+                .width(Length::Fill)
+                .height(Length::Fill)
                 .align_x(Alignment::Center)
                 .align_y(Alignment::Center),
         )

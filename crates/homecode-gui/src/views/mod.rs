@@ -99,7 +99,7 @@ pub(crate) fn root(state: &GuiState) -> Element<'_, AppMsg> {
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .center(Length::Fill)
-                .style(move |_| theme::scrim(p)),
+                .style(move |_| theme::scrim_rounded(p, 14.0)),
         ]
         .into();
     }
@@ -107,7 +107,7 @@ pub(crate) fn root(state: &GuiState) -> Element<'_, AppMsg> {
     container(content)
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(move |_| theme::plain_bg(p.app_bg))
+        .style(move |_| theme::window_surface(p, 14.0))
         .into()
 }
 

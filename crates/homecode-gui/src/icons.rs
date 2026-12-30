@@ -1,7 +1,7 @@
 use std::sync::OnceLock;
 
-use iced::widget::{image, svg};
-use iced::{Color, Element, Length};
+use iced::widget::{container, image, svg};
+use iced::{Alignment, Color, Element, Length};
 
 use crate::theme::Palette;
 
@@ -187,5 +187,16 @@ pub fn icon<'a, M: 'a>(name: &str, color: Color, size: f32) -> Element<'a, M> {
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
         .style(move |_, _| svg::Style { color: Some(color) })
+        .into()
+}
+
+/// Places an icon inside a fill-sized centered container so fixed-size buttons
+/// keep the glyph at its intended size instead of stretching it to the button.
+pub fn button_icon<'a, M: 'a>(name: &str, color: Color, size: f32) -> Element<'a, M> {
+    container(icon(name, color, size))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
         .into()
 }
