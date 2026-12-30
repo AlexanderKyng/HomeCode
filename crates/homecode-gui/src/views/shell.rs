@@ -151,7 +151,8 @@ pub(crate) fn topbar<'a>(state: &'a GuiState) -> Element<'a, AppMsg> {
                 right: 0.0,
                 bottom: 0.0,
                 left: 20.0,
-            }),
+            })
+            .align_y(Alignment::Center),
     )
     .on_press(AppMsg::DragWindow)
     .into()

@@ -1861,7 +1861,48 @@ impl GuiState {
 }
 
 fn detect_system_dark() -> bool {
+    if let Ok(override_scheme) = std::env::var("HOMECODE_COLOR_SCHEME") {
+        let value = override_scheme.trim().to_ascii_lowercase();
+        if value == "dark" || value == "prefer-dark" {
+            return true;
+        }
+        if value == "light" || value == "prefer-light" {
+            return false;
+        }
+    }
+
+    if let Some(scheme) = gsettings_value("org.gnome.desktop.interface", "color-scheme") {
+        let value = scheme.to_ascii_lowercase();
+        if value.contains("prefer-dark") || value.contains("'dark'") || value.contains("dark") {
+            return true;
+        }
+        if value.contains("prefer-light") || value.contains("'light'") {
+            return false;
+        }
+    }
+    if let Some(theme) = gsettings_value("org.gnome.desktop.interface", "gtk-theme")
+        && theme.to_ascii_lowercase().contains("dark")
+    {
+        return true;
+    }
+    if let Ok(theme) = std::env::var("GTK_THEME")
+        && theme.to_ascii_lowercase().contains("dark")
+    {
+        return true;
+    }
+
     matches!(dark_light::detect(), dark_light::Mode::Dark)
+}
+
+fn gsettings_value(schema: &str, key: &str) -> Option<String> {
+    let output = std::process::Command::new("gsettings")
+        .args(["get", schema, key])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
 fn handle_shortcut(key: keyboard::Key, modifiers: keyboard::Modifiers) -> Option<AppMsg> {
