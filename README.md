@@ -42,6 +42,8 @@ Install `homecode-sandbox-helper` beside `homecode` for sandboxed Bash on Linux;
 
 Contributions are welcome. Bug reports, documentation fixes, test improvements, and pull requests are all appreciated. If you are planning a larger change, please open an issue first so the design can be discussed.
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development commands and guidelines, and [SECURITY.md](SECURITY.md) for private vulnerability reporting.
+
 ## License
 
 HomeCode is licensed under the MIT License. See [LICENSE](LICENSE). Third-party notices are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

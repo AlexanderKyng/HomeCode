@@ -1,0 +1,15 @@
+.agents/
+.homecode/
+.codex/
+.vscode/
+.idea/
+.zed/
+target/
+**/*.rs.bk
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+.DS_Store
+
+AGENTS.md
