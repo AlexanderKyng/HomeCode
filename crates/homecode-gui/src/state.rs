@@ -19,10 +19,24 @@ pub struct PersistedGuiState {
     pub selected_model: Option<String>,
     #[serde(default)]
     pub selected_agent: Option<String>,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub left_open: bool,
     #[serde(default = "default_true")]
     pub right_open: bool,
+    #[serde(default = "default_true")]
+    pub new_layout_designs: bool,
+    #[serde(default = "default_true")]
+    pub auto_save: bool,
+    #[serde(default = "default_true")]
+    pub show_task_progress: bool,
+    #[serde(default = "default_true")]
+    pub show_reasoning_summaries: bool,
+    #[serde(default = "default_true")]
+    pub check_updates: bool,
+    #[serde(default)]
+    pub ui_font: String,
+    #[serde(default)]
+    pub code_font: String,
 }
 
 fn default_true() -> bool {
@@ -35,8 +49,15 @@ impl Default for PersistedGuiState {
             scheme: ColorScheme::Light,
             selected_model: None,
             selected_agent: None,
-            left_open: true,
+            left_open: false,
             right_open: true,
+            new_layout_designs: true,
+            auto_save: true,
+            show_task_progress: true,
+            show_reasoning_summaries: true,
+            check_updates: true,
+            ui_font: String::new(),
+            code_font: String::new(),
         }
     }
 }

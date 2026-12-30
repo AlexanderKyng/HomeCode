@@ -1,5 +1,7 @@
-use iced::widget::{button, container, text_editor, text_input};
-use iced::{Border, Color, Shadow, Vector};
+use iced::widget::{
+    button, container, pick_list, progress_bar, scrollable, text_editor, text_input, toggler,
+};
+use iced::{Background, Border, Color, Shadow, Vector};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -30,30 +32,70 @@ pub struct Palette {
     pub red: Color,
     pub track: Color,
     pub code_bg: Color,
+    pub search_bg: Color,
+    pub button_bg: Color,
+    pub count_bg: Color,
+    pub count_color: Color,
+    pub icon_color: Color,
+    pub ring_fill: Color,
+    pub ring_track: Color,
+    pub dashboard_hover: Color,
+    pub input_border: Color,
+    pub submit_disabled: Color,
+    pub new_bg: Color,
+    pub new_surface: Color,
+    pub new_border: Color,
+    pub new_ink: Color,
+    pub new_muted: Color,
+    pub new_submit: Color,
+    pub new_submit_disabled: Color,
+    pub overlay: Color,
+    pub danger_hover: Color,
+    pub dark: bool,
 }
 
 impl Palette {
     pub fn for_scheme(scheme: ColorScheme) -> Self {
         match scheme {
             ColorScheme::Light => Self {
-                app_bg: Color::from_rgb8(0xF5, 0xF5, 0xF7),
-                main_bg: Color::from_rgb8(0xFA, 0xFA, 0xFB),
+                app_bg: Color::from_rgb8(0xFA, 0xFA, 0xFA),
+                main_bg: Color::from_rgb8(0xFF, 0xFF, 0xFF),
                 canvas: Color::from_rgb8(0xFF, 0xFF, 0xFF),
-                panel: Color::from_rgb8(0xFF, 0xFF, 0xFF),
-                soft: Color::from_rgb8(0xF2, 0xF3, 0xF6),
+                panel: Color::from_rgb8(0xF5, 0xF5, 0xF7),
+                soft: Color::from_rgb8(0xF5, 0xF5, 0xF7),
                 card_bg: Color::from_rgb8(0xFF, 0xFF, 0xFF),
                 nav_hover: Color::from_rgb8(0xE9, 0xE9, 0xEE),
                 border: Color::from_rgb8(0xE7, 0xE9, 0xED),
                 ink: Color::from_rgb8(0x17, 0x18, 0x1D),
-                muted: Color::from_rgb8(0x74, 0x7A, 0x85),
-                accent: Color::from_rgb8(0x29, 0x2B, 0x31),
+                muted: Color::from_rgb8(0x85, 0x8B, 0x96),
+                accent: Color::from_rgb8(0x2F, 0x2F, 0x2F),
                 accent_ink: Color::from_rgb8(0xFF, 0xFF, 0xFF),
                 blue: Color::from_rgb8(0x00, 0x00, 0x91),
                 green: Color::from_rgb8(0x1E, 0x9C, 0x64),
-                amber: Color::from_rgb8(0xC7, 0x7D, 0x0A),
-                red: Color::from_rgb8(0xC6, 0x28, 0x28),
+                amber: Color::from_rgb8(0xAD, 0x6B, 0x00),
+                red: Color::from_rgb8(0xC8, 0x3B, 0x3B),
                 track: Color::from_rgb8(0xE0, 0xE2, 0xE6),
-                code_bg: Color::from_rgb8(0xF4, 0xF5, 0xF8),
+                code_bg: Color::from_rgb8(0xF5, 0xF5, 0xF7),
+                search_bg: Color::from_rgb8(0xF7, 0xF7, 0xF9),
+                button_bg: Color::from_rgb8(0x29, 0x2B, 0x31),
+                count_bg: Color::from_rgb8(0xE9, 0xEB, 0xEF),
+                count_color: Color::from_rgb8(0x42, 0x47, 0x51),
+                icon_color: Color::from_rgb8(0x34, 0x38, 0x40),
+                ring_fill: Color::from_rgb8(0x19, 0x1A, 0x1F),
+                ring_track: Color::from_rgb8(0xDF, 0xE1, 0xE5),
+                dashboard_hover: Color::from_rgb8(0xFA, 0xFA, 0xFA),
+                input_border: Color::from_rgb8(0xB9, 0xBD, 0xC7),
+                submit_disabled: Color::from_rgb8(0xA5, 0xA7, 0xAD),
+                new_bg: Color::from_rgb8(0xFF, 0xFF, 0xFF),
+                new_surface: Color::from_rgb8(0xF5, 0xF5, 0xF7),
+                new_border: Color::from_rgb8(0xDF, 0xE2, 0xE7),
+                new_ink: Color::from_rgb8(0x17, 0x18, 0x1C),
+                new_muted: Color::from_rgb8(0x85, 0x89, 0x94),
+                new_submit: Color::from_rgb8(0x2F, 0x2F, 0x2F),
+                new_submit_disabled: Color::from_rgb8(0xA5, 0xA7, 0xAD),
+                overlay: Color::from_rgba(22.0 / 255.0, 24.0 / 255.0, 29.0 / 255.0, 0.24),
+                danger_hover: Color::from_rgb8(0xC8, 0x3B, 0x3B),
+                dark: false,
             },
             ColorScheme::Dark => Self {
                 app_bg: Color::from_rgb8(0x2B, 0x2B, 0x2B),
@@ -70,12 +112,39 @@ impl Palette {
                 accent_ink: Color::from_rgb8(0xFF, 0xFF, 0xFF),
                 blue: Color::from_rgb8(0x6D, 0x93, 0xEC),
                 green: Color::from_rgb8(0x34, 0xD3, 0x99),
-                amber: Color::from_rgb8(0xF5, 0x9E, 0x0B),
+                amber: Color::from_rgb8(0xE0, 0xAD, 0x5B),
                 red: Color::from_rgb8(0xF8, 0x71, 0x71),
-                track: Color::from_rgb8(0x35, 0x35, 0x38),
-                code_bg: Color::from_rgb8(0x18, 0x18, 0x1B),
+                track: Color::from_rgb8(0x25, 0x25, 0x25),
+                code_bg: Color::from_rgb8(0x25, 0x25, 0x25),
+                search_bg: Color::from_rgb8(0x2B, 0x2B, 0x2B),
+                button_bg: Color::from_rgb8(0x5D, 0x5D, 0x5D),
+                count_bg: Color::from_rgb8(0x25, 0x25, 0x25),
+                count_color: Color::from_rgb8(0xE0, 0xE0, 0xE0),
+                icon_color: Color::from_rgb8(0xE2, 0xE4, 0xE9),
+                ring_fill: Color::from_rgb8(0xE0, 0xE0, 0xE0),
+                ring_track: Color::from_rgb8(0x25, 0x25, 0x25),
+                dashboard_hover: Color::from_rgb8(0x30, 0x30, 0x30),
+                input_border: Color::from_rgb8(0x5A, 0x5C, 0x63),
+                submit_disabled: Color::from_rgb8(0x25, 0x25, 0x25),
+                new_bg: Color::from_rgb8(0x25, 0x25, 0x25),
+                new_surface: Color::from_rgb8(0x2B, 0x2B, 0x2B),
+                new_border: Color::from_rgb8(0x38, 0x38, 0x38),
+                new_ink: Color::from_rgb8(0xE0, 0xE0, 0xE0),
+                new_muted: Color::from_rgb8(0xA6, 0xAB, 0xB4),
+                new_submit: Color::from_rgb8(0x5D, 0x5D, 0x5D),
+                new_submit_disabled: Color::from_rgb8(0x25, 0x25, 0x25),
+                overlay: Color::from_rgba(0.0, 0.0, 0.0, 0.42),
+                danger_hover: Color::from_rgb8(0xC8, 0x3B, 0x3B),
+                dark: true,
             },
         }
+    }
+}
+
+pub fn plain_bg(bg: Color) -> container::Style {
+    container::Style {
+        background: Some(bg.into()),
+        ..Default::default()
     }
 }
 
@@ -108,35 +177,108 @@ pub fn card_shadow(bg: Color, border: Color, radius: f32) -> container::Style {
     }
 }
 
-pub fn plain_bg(bg: Color) -> container::Style {
+pub fn main_surface(p: Palette) -> container::Style {
     container::Style {
-        background: Some(bg.into()),
+        background: Some(p.main_bg.into()),
+        border: Border {
+            color: p.border,
+            width: 1.0,
+            radius: 20.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba8(24, 27, 35, if p.dark { 28.0 / 255.0 } else { 20.0 / 255.0 }),
+            offset: Vector::new(0.0, 8.0),
+            blur_radius: 28.0,
+        },
         ..Default::default()
     }
 }
 
-pub fn pill_button(
-    p: Palette,
-    active: bool,
-) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+pub fn composer_surface(p: Palette) -> container::Style {
+    container::Style {
+        background: Some(p.panel.into()),
+        border: Border {
+            color: p.border,
+            width: 1.0,
+            radius: 17.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba8(24, 27, 35, if p.dark { 80.0 / 255.0 } else { 32.0 / 255.0 }),
+            offset: Vector::new(0.0, 8.0),
+            blur_radius: 26.0,
+        },
+        ..Default::default()
+    }
+}
+
+pub fn modal_surface(p: Palette) -> container::Style {
+    container::Style {
+        background: Some(p.panel.into()),
+        border: Border {
+            color: p.border,
+            width: 1.0,
+            radius: 18.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.24),
+            offset: Vector::new(0.0, 24.0),
+            blur_radius: 80.0,
+        },
+        ..Default::default()
+    }
+}
+
+pub fn transparent_button(p: Palette) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
-            background: Some(
-                if active {
-                    p.nav_hover
-                } else if hovered {
-                    p.soft
-                } else {
-                    Color::TRANSPARENT
-                }
-                .into(),
-            ),
-            text_color: if active { p.ink } else { p.muted },
+            background: if hovered {
+                Some(p.nav_hover.into())
+            } else {
+                None
+            },
+            text_color: p.ink,
             border: Border {
-                color: if active { p.border } else { Color::TRANSPARENT },
-                width: 1.0,
                 radius: 8.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn icon_button(p: Palette) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: if hovered {
+                Some(p.nav_hover.into())
+            } else {
+                None
+            },
+            text_color: p.icon_color,
+            border: Border {
+                radius: 10.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn small_icon_button(p: Palette) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: if hovered {
+                Some(p.nav_hover.into())
+            } else {
+                None
+            },
+            text_color: p.muted,
+            border: Border {
+                radius: 8.0.into(),
+                ..Default::default()
             },
             ..Default::default()
         }
@@ -171,14 +313,168 @@ pub fn primary_button(p: Palette) -> impl Fn(&iced::Theme, button::Status) -> bu
 
 pub fn subtle_button(p: Palette) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
     move |_, status| {
+        let disabled = matches!(status, button::Status::Disabled);
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
-            background: Some(if hovered { p.nav_hover } else { p.soft }.into()),
+            background: Some(
+                if disabled {
+                    p.soft
+                } else if hovered {
+                    p.nav_hover
+                } else {
+                    p.soft
+                }
+                .into(),
+            ),
+            text_color: if disabled { p.muted } else { p.ink },
+            border: Border {
+                color: p.border,
+                width: 1.0,
+                radius: 9.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn pill_button(
+    p: Palette,
+    active: bool,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: if active || hovered {
+                Some(p.soft.into())
+            } else {
+                None
+            },
+            text_color: if active || hovered { p.ink } else { p.muted },
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 12.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn nav_item_button(
+    p: Palette,
+    active: bool,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: if active {
+                Some(p.accent.into())
+            } else if hovered {
+                Some(p.nav_hover.into())
+            } else {
+                None
+            },
+            text_color: if active {
+                Color::from_rgb8(0xFB, 0xFB, 0xFB)
+            } else {
+                p.ink
+            },
+            border: Border {
+                radius: 13.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn dashboard_row_button(p: Palette) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(if hovered { p.dashboard_hover } else { p.canvas }.into()),
             text_color: p.ink,
             border: Border {
                 color: p.border,
                 width: 1.0,
+                radius: 12.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn section_button(p: Palette) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(if hovered { p.nav_hover } else { p.panel }.into()),
+            text_color: p.ink,
+            border: Border {
                 radius: 8.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn send_button(p: Palette) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let disabled = matches!(status, button::Status::Disabled);
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(
+                if disabled {
+                    p.submit_disabled
+                } else if hovered {
+                    Color::from_rgba(
+                        p.button_bg.r + 0.08,
+                        p.button_bg.g + 0.08,
+                        p.button_bg.b + 0.08,
+                        1.0,
+                    )
+                } else {
+                    p.button_bg
+                }
+                .into(),
+            ),
+            text_color: Color::WHITE,
+            border: Border {
+                radius: 12.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn new_session_send_button(
+    p: Palette,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let disabled = matches!(status, button::Status::Disabled);
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(
+                if disabled {
+                    p.new_submit_disabled
+                } else if hovered {
+                    Color::from_rgba(
+                        p.new_submit.r + 0.08,
+                        p.new_submit.g + 0.08,
+                        p.new_submit.b + 0.08,
+                        1.0,
+                    )
+                } else {
+                    p.new_submit
+                }
+                .into(),
+            ),
+            text_color: Color::WHITE,
+            border: Border {
+                radius: 10.0.into(),
+                ..Default::default()
             },
             ..Default::default()
         }
@@ -205,18 +501,18 @@ pub fn action_chip(
             border: Border {
                 color: border,
                 width: 1.0,
-                radius: 8.0.into(),
+                radius: 9.0.into(),
             },
             ..Default::default()
         }
     }
 }
 
-pub fn composer_input(
+pub fn composer_editor(
     p: Palette,
-) -> impl Fn(&iced::Theme, text_input::Status) -> text_input::Style {
-    move |_, _| text_input::Style {
-        background: p.card_bg.into(),
+) -> impl Fn(&iced::Theme, text_editor::Status) -> text_editor::Style {
+    move |_, _| text_editor::Style {
+        background: Color::TRANSPARENT.into(),
         border: Border {
             color: Color::TRANSPARENT,
             width: 0.0,
@@ -229,21 +525,32 @@ pub fn composer_input(
     }
 }
 
-pub fn composer_editor(
+pub fn composer_editor_new(
     p: Palette,
 ) -> impl Fn(&iced::Theme, text_editor::Status) -> text_editor::Style {
+    move |_, _| text_editor::Style {
+        background: Color::TRANSPARENT.into(),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 0.0.into(),
+        },
+        icon: p.new_muted,
+        placeholder: p.new_muted,
+        value: p.new_ink,
+        selection: Color::from_rgba(p.blue.r, p.blue.g, p.blue.b, 0.25),
+    }
+}
+
+pub fn search_input(p: Palette) -> impl Fn(&iced::Theme, text_input::Status) -> text_input::Style {
     move |_, status| {
-        let focused = matches!(status, text_editor::Status::Focused);
-        text_editor::Style {
-            background: p.card_bg.into(),
+        let focused = matches!(status, text_input::Status::Focused);
+        text_input::Style {
+            background: Color::TRANSPARENT.into(),
             border: Border {
-                color: if focused {
-                    p.border
-                } else {
-                    Color::TRANSPARENT
-                },
-                width: if focused { 1.0 } else { 0.0 },
-                radius: 10.0.into(),
+                color: if focused { p.blue } else { Color::TRANSPARENT },
+                width: 0.0,
+                radius: 0.0.into(),
             },
             icon: p.muted,
             placeholder: p.muted,
@@ -253,13 +560,13 @@ pub fn composer_editor(
     }
 }
 
-pub fn search_input(p: Palette) -> impl Fn(&iced::Theme, text_input::Status) -> text_input::Style {
+pub fn field_input(p: Palette) -> impl Fn(&iced::Theme, text_input::Status) -> text_input::Style {
     move |_, status| {
         let focused = matches!(status, text_input::Status::Focused);
         text_input::Style {
-            background: p.soft.into(),
+            background: p.canvas.into(),
             border: Border {
-                color: if focused { p.blue } else { p.border },
+                color: if focused { p.input_border } else { p.border },
                 width: 1.0,
                 radius: 8.0.into(),
             },
@@ -268,5 +575,120 @@ pub fn search_input(p: Palette) -> impl Fn(&iced::Theme, text_input::Status) -> 
             value: p.ink,
             selection: Color::from_rgba(p.blue.r, p.blue.g, p.blue.b, 0.25),
         }
+    }
+}
+
+pub fn pick_list_style(p: Palette) -> impl Fn(&iced::Theme, pick_list::Status) -> pick_list::Style {
+    move |_, status| {
+        let opened = matches!(status, pick_list::Status::Opened);
+        pick_list::Style {
+            text_color: p.ink,
+            placeholder_color: p.muted,
+            handle_color: p.muted,
+            background: p.canvas.into(),
+            border: Border {
+                color: if opened { p.blue } else { p.border },
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+        }
+    }
+}
+
+pub fn toggler_style(p: Palette) -> impl Fn(&iced::Theme, toggler::Status) -> toggler::Style {
+    move |_, status| {
+        let (is_toggled, hovered) = match status {
+            toggler::Status::Active { is_toggled } => (is_toggled, false),
+            toggler::Status::Hovered { is_toggled } => (is_toggled, true),
+            toggler::Status::Disabled => (false, false),
+        };
+        toggler::Style {
+            background: if is_toggled { p.blue } else { p.canvas },
+            background_border_width: 1.0,
+            background_border_color: if is_toggled { p.blue } else { p.border },
+            foreground: if hovered {
+                Color::from_rgb8(0xF2, 0xF2, 0xF2)
+            } else {
+                Color::WHITE
+            },
+            foreground_border_width: 0.0,
+            foreground_border_color: Color::TRANSPARENT,
+        }
+    }
+}
+
+pub fn progress_bar_style(p: Palette) -> impl Fn(&iced::Theme) -> progress_bar::Style {
+    move |_| progress_bar::Style {
+        background: p.ring_track.into(),
+        bar: p.ring_fill.into(),
+        border: Border {
+            radius: 999.0.into(),
+            ..Default::default()
+        },
+    }
+}
+
+pub fn scrollable_style(
+    _p: Palette,
+    thumb_visible: bool,
+) -> impl Fn(&iced::Theme, scrollable::Status) -> scrollable::Style {
+    move |_, _| scrollable::Style {
+        container: container::Style::default(),
+        vertical_rail: scrollable::Rail {
+            background: None,
+            border: Border::default(),
+            scroller: scrollable::Scroller {
+                color: if thumb_visible {
+                    Color::from_rgba8(142, 148, 159, 97.0 / 255.0)
+                } else {
+                    Color::TRANSPARENT
+                },
+                border: Border {
+                    radius: 999.0.into(),
+                    ..Default::default()
+                },
+            },
+        },
+        horizontal_rail: scrollable::Rail {
+            background: None,
+            border: Border::default(),
+            scroller: scrollable::Scroller {
+                color: Color::TRANSPARENT,
+                border: Border::default(),
+            },
+        },
+        gap: None,
+    }
+}
+
+pub fn thin_scrollable(
+    p: Palette,
+) -> impl Fn(&iced::Theme, scrollable::Status) -> scrollable::Style {
+    scrollable_style(p, true)
+}
+
+pub fn text_button(p: Palette) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: None,
+            text_color: if hovered { p.ink } else { p.muted },
+            border: Border::default(),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn dark_backdrop() -> impl Fn(&iced::Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Color::from_rgba(22.0 / 255.0, 24.0 / 255.0, 29.0 / 255.0, 0.24).into()),
+        ..Default::default()
+    }
+}
+
+pub fn scrim(p: Palette) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(p.overlay)),
+        ..Default::default()
     }
 }

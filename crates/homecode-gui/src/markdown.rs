@@ -1,5 +1,6 @@
-use iced::font::Family;
-use iced::widget::{column, container, text};
+use iced::font::{Family, Weight};
+use iced::widget::text::{Span, Wrapping};
+use iced::widget::{column, container, rich_text, row, text};
 use iced::{Element, Font, Length};
 
 use crate::theme::{self, Palette};
@@ -9,12 +10,14 @@ enum Block {
     Heading { level: u8, text: String },
     Code { lang: String, code: String },
     ListItem { marker: String, text: String },
+    Quote(String),
+    Rule,
     Paragraph(String),
 }
 
-pub fn render_markdown<'a, M: 'a>(source: &str, p: Palette) -> Element<'a, M> {
+pub fn render_markdown<'a, M: 'a + Clone + 'static>(source: &str, p: Palette) -> Element<'a, M> {
     let blocks = parse_blocks(source);
-    let mut col = column![].spacing(8).width(Length::Fill);
+    let mut col = column![].spacing(9).width(Length::Fill);
 
     for block in blocks {
         match block {
@@ -23,24 +26,32 @@ pub fn render_markdown<'a, M: 'a>(source: &str, p: Palette) -> Element<'a, M> {
                 text: content,
             } => {
                 let size = match level {
-                    1 => 18.0,
-                    2 => 16.0,
+                    1 => 20.0,
+                    2 => 17.5,
+                    3 => 15.5,
                     _ => 14.5,
                 };
-                col = col.push(text(content).size(size).color(p.ink));
+                col = col.push(
+                    text(content)
+                        .size(size)
+                        .font(Font {
+                            family: Family::Name("Montserrat"),
+                            weight: Weight::Bold,
+                            ..Font::DEFAULT
+                        })
+                        .color(p.ink),
+                );
             }
             Block::Code { lang, code } => {
-                let mut code_col = column![].spacing(4).width(Length::Fill);
+                let mut code_col = column![].spacing(5).width(Length::Fill);
                 if !lang.is_empty() {
                     code_col = code_col.push(text(lang).size(11).color(p.muted));
                 }
                 code_col = code_col.push(
                     text(code)
-                        .size(12.5)
-                        .font(Font {
-                            family: Family::Monospace,
-                            ..Font::DEFAULT
-                        })
+                        .size(12.0)
+                        .font(mono_font())
+                        .wrapping(Wrapping::WordOrGlyph)
                         .color(p.ink),
                 );
                 col = col.push(
@@ -52,21 +63,116 @@ pub fn render_markdown<'a, M: 'a>(source: &str, p: Palette) -> Element<'a, M> {
             }
             Block::ListItem { marker, text: item } => {
                 col = col.push(
-                    iced::widget::row![
-                        text(marker).size(13.5).color(p.muted),
-                        text(item).size(13.5).color(p.ink).width(Length::Fill),
+                    row![
+                        text(marker).size(14.0).color(p.muted),
+                        inline_text(item, 14.0, p),
                     ]
                     .spacing(8)
                     .width(Length::Fill),
                 );
             }
+            Block::Quote(content) => {
+                col = col.push(
+                    container(text(content).size(13.5).color(p.muted).width(Length::Fill))
+                        .padding([2, 12])
+                        .width(Length::Fill)
+                        .style(move |_| container::Style {
+                            border: iced::Border {
+                                color: p.border,
+                                width: 1.0,
+                                radius: 0.0.into(),
+                            },
+                            ..Default::default()
+                        }),
+                );
+            }
+            Block::Rule => {
+                col = col.push(
+                    container(text("").size(1))
+                        .width(Length::Fill)
+                        .height(1)
+                        .style(move |_| theme::plain_bg(p.border)),
+                );
+            }
             Block::Paragraph(content) => {
-                col = col.push(text(content).size(13.5).color(p.ink).width(Length::Fill));
+                col = col.push(inline_text(content, 14.0, p));
             }
         }
     }
 
     col.into()
+}
+
+fn mono_font() -> Font {
+    Font {
+        family: Family::Monospace,
+        ..Font::DEFAULT
+    }
+}
+
+fn inline_text<'a, M: 'a + Clone + 'static>(
+    content: String,
+    size: f32,
+    p: Palette,
+) -> Element<'a, M> {
+    let spans = parse_inline::<M>(&content, p);
+    if spans.is_empty() {
+        return text("").size(size).into();
+    }
+    rich_text(spans)
+        .size(size)
+        .width(Length::Fill)
+        .wrapping(Wrapping::WordOrGlyph)
+        .into()
+}
+
+fn parse_inline<M: Clone + 'static>(content: &str, p: Palette) -> Vec<Span<'static, M, Font>> {
+    let mut spans = Vec::new();
+    let mut remaining = content;
+    while !remaining.is_empty() {
+        let code_start = remaining.find('`');
+        let bold_start = remaining.find("**");
+        let next = match (code_start, bold_start) {
+            (Some(a), Some(b)) if a <= b => Some((a, true)),
+            (None, Some(b)) => Some((b, false)),
+            (Some(a), None) => Some((a, true)),
+            (Some(_), Some(b)) => Some((b, false)),
+            (None, None) => None,
+        };
+        let Some((index, is_code)) = next else {
+            spans.push(Span::new(remaining.to_string()).color(p.ink));
+            break;
+        };
+        if index > 0 {
+            spans.push(Span::new(remaining[..index].to_string()).color(p.ink));
+        }
+        let rest = &remaining[index..];
+        if is_code {
+            if let Some(end) = rest[1..].find('`') {
+                let inner = &rest[1..1 + end];
+                spans.push(Span::new(inner.to_string()).font(mono_font()).color(p.ink));
+                remaining = &rest[2 + end..];
+            } else {
+                spans.push(Span::new(rest.to_string()).color(p.ink));
+                break;
+            }
+        } else if let Some(end) = rest[2..].find("**") {
+            let inner = &rest[2..2 + end];
+            spans.push(
+                Span::new(inner.to_string())
+                    .font(Font {
+                        weight: Weight::Bold,
+                        ..Font::DEFAULT
+                    })
+                    .color(p.ink),
+            );
+            remaining = &rest[4 + end..];
+        } else {
+            spans.push(Span::new(rest.to_string()).color(p.ink));
+            break;
+        }
+    }
+    spans
 }
 
 fn parse_blocks(source: &str) -> Vec<Block> {
@@ -106,8 +212,14 @@ fn parse_blocks(source: &str) -> Vec<Block> {
             continue;
         }
 
-        if trimmed.is_empty() {
+        if trimmed.trim().is_empty() {
             flush_para(&mut blocks, &mut para_buf);
+            continue;
+        }
+
+        if trimmed == "---" || trimmed == "***" {
+            flush_para(&mut blocks, &mut para_buf);
+            blocks.push(Block::Rule);
             continue;
         }
 
@@ -115,8 +227,14 @@ fn parse_blocks(source: &str) -> Vec<Block> {
             flush_para(&mut blocks, &mut para_buf);
             blocks.push(Block::Heading {
                 level,
-                text: title.to_string(),
+                text: strip_basic_inline(title),
             });
+            continue;
+        }
+
+        if let Some(rest) = trimmed.strip_prefix("> ") {
+            flush_para(&mut blocks, &mut para_buf);
+            blocks.push(Block::Quote(strip_basic_inline(rest)));
             continue;
         }
 
@@ -127,7 +245,16 @@ fn parse_blocks(source: &str) -> Vec<Block> {
             flush_para(&mut blocks, &mut para_buf);
             blocks.push(Block::ListItem {
                 marker: "•".to_string(),
-                text: strip_basic_inline(rest),
+                text: rest.to_string(),
+            });
+            continue;
+        }
+
+        if let Some((num, rest)) = parse_ordered_item(trimmed) {
+            flush_para(&mut blocks, &mut para_buf);
+            blocks.push(Block::ListItem {
+                marker: format!("{num}."),
+                text: rest,
             });
             continue;
         }
@@ -145,6 +272,18 @@ fn parse_blocks(source: &str) -> Vec<Block> {
     blocks
 }
 
+fn parse_ordered_item(line: &str) -> Option<(u32, String)> {
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    let rest = line[digits..].strip_prefix(". ")?.trim();
+    line[..digits]
+        .parse::<u32>()
+        .ok()
+        .map(|n| (n, rest.to_string()))
+}
+
 fn parse_heading(line: &str) -> Option<(u8, &str)> {
     let hashes = line.bytes().take_while(|&b| b == b'#').count();
     if hashes == 0 || hashes > 4 {
@@ -155,7 +294,7 @@ fn parse_heading(line: &str) -> Option<(u8, &str)> {
 }
 
 fn strip_basic_inline(s: &str) -> String {
-    s.replace("**", "")
+    s.replace("**", "").replace('`', "")
 }
 
 #[cfg(test)]
@@ -172,7 +311,7 @@ mod tests {
             blocks[1],
             Block::ListItem {
                 marker: "•".to_string(),
-                text: "Fast engine".to_string()
+                text: "**Fast** engine".to_string()
             }
         );
         assert_eq!(

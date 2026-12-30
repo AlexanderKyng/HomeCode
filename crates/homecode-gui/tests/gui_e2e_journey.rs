@@ -1243,3 +1243,276 @@ async fn gui_live_ollama_e2e_journey() {
     );
     assert!(note_content.contains("verified"), "got: {note_content:?}");
 }
+
+#[tokio::test]
+async fn gui_questions_title_context_metrics_and_reject() {
+    let dir = tempdir().unwrap();
+    let ws = dir.path().join("repo-questions");
+    init_temp_git_repo(&ws);
+    let paths = test_paths(dir.path());
+
+    let app = Router::new().route(
+        "/v1/responses",
+        post(|Json(body): Json<Value>| async move {
+            let serialized = serde_json::to_string(&body).unwrap();
+
+            if serialized.contains("ASK_REJECT") && !serialized.contains("dismissed") {
+                let question_args = json!({
+                    "questions": [{
+                        "question": "Should I continue?",
+                        "header": "Continue",
+                        "options": [
+                            {"label": "Yes", "description": "Continue the task"},
+                            {"label": "No", "description": "Stop here"}
+                        ]
+                    }]
+                });
+                let s = stream::iter([
+                    Ok::<Event, std::convert::Infallible>(Event::default().data(
+                        json!({
+                            "type": "response.output_item.done",
+                            "item": {
+                                "type": "function_call",
+                                "call_id": "call_reject",
+                                "name": "question",
+                                "arguments": question_args.to_string()
+                            }
+                        })
+                        .to_string(),
+                    )),
+                    Ok(Event::default().data(
+                        json!({ "type": "response.completed", "response": { "status": "completed", "usage": { "input_tokens": 20, "output_tokens": 7 } } })
+                            .to_string(),
+                    )),
+                ]);
+                return Sse::new(s).keep_alive(KeepAlive::default()).into_response();
+            }
+
+            if serialized.contains("Audit repository layout")
+                && !serialized.contains("User has answered")
+                && !serialized.contains("ASI_QUESTION_DONE")
+            {
+                let question_args = json!({
+                    "questions": [
+                        {
+                            "question": "Which checks should run?",
+                            "header": "Checks",
+                            "context": "Pick every check that should run.",
+                            "multiple": true,
+                            "options": [
+                                {"label": "Alpha", "description": "First check", "recommended": true},
+                                {"label": "Beta", "description": "Second check"}
+                            ]
+                        },
+                        {
+                            "question": "Proceed with edits?",
+                            "header": "Confirm",
+                            "options": [
+                                {"label": "Approve", "description": "Apply changes"},
+                                {"label": "Revise", "description": "Keep planning"}
+                            ]
+                        }
+                    ]
+                });
+                let s = stream::iter([
+                    Ok::<Event, std::convert::Infallible>(Event::default().data(
+                        json!({
+                            "type": "response.output_item.done",
+                            "item": {
+                                "type": "function_call",
+                                "call_id": "call_question",
+                                "name": "question",
+                                "arguments": question_args.to_string()
+                            }
+                        })
+                        .to_string(),
+                    )),
+                    Ok(Event::default().data(
+                        json!({ "type": "response.completed", "response": { "status": "completed", "usage": { "input_tokens": 50, "output_tokens": 10 } } })
+                            .to_string(),
+                    )),
+                ]);
+                return Sse::new(s).keep_alive(KeepAlive::default()).into_response();
+            }
+
+            let reply = if serialized.contains("ASK_REJECT") {
+                "Stopped after question dismissal."
+            } else {
+                "All set."
+            };
+            let s = stream::iter([
+                Ok::<Event, std::convert::Infallible>(
+                    Event::default()
+                        .data(json!({ "type": "response.output_text.delta", "delta": reply }).to_string()),
+                ),
+                Ok(Event::default().data(
+                    json!({ "type": "response.completed", "response": { "status": "completed", "usage": { "input_tokens": 1234, "output_tokens": 56 } } })
+                        .to_string(),
+                )),
+            ]);
+            Sse::new(s).keep_alive(KeepAlive::default()).into_response()
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    fs::write(
+        paths.config.join("homecode.jsonc"),
+        serde_json::to_string_pretty(&json!({
+            "permission": { "edit": "allow" },
+            "agent": { "build": { "codeMode": false } },
+            "provider": {
+                "openai": {
+                    "baseURL": format!("http://{addr}/v1"),
+                    "apiKey": "sk-test",
+                    "context_window": 64000
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut driver = GuiDriver::boot(
+        LaunchOptions {
+            workspace_dir: ws.clone(),
+            skip_permissions: false,
+            initial_session: None,
+            initial_agent: None,
+        },
+        paths,
+    );
+    driver
+        .pump_until(Duration::from_secs(5), |d| d.gui.engine().is_some())
+        .await;
+    driver.dispatch(AppMsg::SelectModel("openai/test-model".into()));
+
+    driver.dispatch(AppMsg::ComposerChanged(
+        "Audit repository layout before changing files".into(),
+    ));
+    driver.dispatch(AppMsg::SubmitPrompt);
+    driver
+        .pump_until(Duration::from_secs(5), |d| {
+            !d.gui.pending_questions().is_empty()
+        })
+        .await;
+    assert_eq!(
+        driver.gui.active_title(),
+        "Audit repository layout before changing files"
+    );
+    assert!(
+        driver
+            .gui
+            .sessions()
+            .iter()
+            .any(|s| s.title == "Audit repository layout before changing files")
+    );
+    assert!(
+        driver.gui.messages().iter().any(|m| {
+            m.parts
+                .iter()
+                .any(|p| matches!(p, Part::Tool { tool, .. } if tool == "question"))
+        }),
+        "question tool call should be visible in messages"
+    );
+    let _ = driver.gui.view();
+
+    let request_id = driver.gui.pending_questions()[0].id.clone();
+    let parsed = driver.gui.pending_questions()[0].parsed();
+    assert_eq!(parsed.len(), 2);
+    assert!(parsed[0].multiple);
+    assert!(parsed[0].options[0].recommended);
+
+    driver.dispatch(AppMsg::QuestionSelectOption {
+        request_id: request_id.clone(),
+        question_index: 0,
+        label: "Alpha".into(),
+    });
+    driver.dispatch(AppMsg::QuestionCustomToggled {
+        request_id: request_id.clone(),
+        question_index: 0,
+    });
+    driver.dispatch(AppMsg::QuestionCustomChanged {
+        request_id: request_id.clone(),
+        question_index: 0,
+        value: "Gamma".into(),
+    });
+    driver.dispatch(AppMsg::QuestionTabChanged {
+        request_id: request_id.clone(),
+        tab: 1,
+    });
+    driver.dispatch(AppMsg::QuestionSelectOption {
+        request_id: request_id.clone(),
+        question_index: 1,
+        label: "Approve".into(),
+    });
+    let _ = driver.gui.view();
+    driver.dispatch(AppMsg::QuestionSubmit {
+        request_id: request_id.clone(),
+    });
+    driver
+        .pump_until(Duration::from_secs(5), |d| !d.gui.is_sending())
+        .await;
+    assert!(driver.gui.pending_questions().is_empty());
+
+    let answered_tool = driver
+        .gui
+        .messages()
+        .iter()
+        .flat_map(|m| m.parts.iter())
+        .find_map(|p| match p {
+            Part::Tool { tool, state, .. } if tool == "question" => Some(state),
+            _ => None,
+        })
+        .expect("question tool part");
+    assert_eq!(answered_tool.status, ToolStateKind::Completed);
+    let output = answered_tool.output.clone().unwrap_or_default();
+    assert!(
+        output.contains("Alpha") && output.contains("Gamma"),
+        "got: {output}"
+    );
+    assert!(output.contains("Approve"), "got: {output}");
+    assert!(driver.gui.messages().iter().any(|m| {
+        m.role == MessageRole::Assistant
+            && m.parts
+                .iter()
+                .any(|p| matches!(p, Part::Text { text, .. } if text.contains("All set.")))
+    }));
+
+    let usage = driver.gui.context_usage();
+    assert_eq!(usage.tokens, 1290);
+    assert_eq!(usage.limit, 64000);
+    assert!(
+        (usage.percent - 2.015625).abs() < 0.01,
+        "percent={}",
+        usage.percent
+    );
+    assert!(!driver.gui.elapsed_label().is_empty());
+
+    driver.dispatch(AppMsg::ComposerChanged("ASK_REJECT".into()));
+    driver.dispatch(AppMsg::SubmitPrompt);
+    driver
+        .pump_until(Duration::from_secs(5), |d| {
+            !d.gui.pending_questions().is_empty()
+        })
+        .await;
+    let reject_id = driver.gui.pending_questions()[0].id.clone();
+    driver.dispatch(AppMsg::QuestionReject {
+        request_id: reject_id,
+    });
+    driver
+        .pump_until(Duration::from_secs(5), |d| !d.gui.is_sending())
+        .await;
+    assert!(driver.gui.pending_questions().is_empty());
+    assert!(driver.gui.messages().iter().any(|m| {
+        m.parts.iter().any(|p| {
+            matches!(p, Part::Tool { tool, state, .. } if tool == "question"
+                && state.status == ToolStateKind::Error
+                && state.error.as_deref().is_some_and(|e| e.contains("dismissed")))
+        })
+    }));
+}

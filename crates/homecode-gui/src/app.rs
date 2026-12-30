@@ -8,31 +8,23 @@ use futures::stream;
 use homecode_core::agent::parse_model_ref;
 use homecode_core::bus::BusEvent;
 use homecode_core::ir::{
-    Message as IrMessage, MessageRole, Part, Session, SessionStatus, TodoItem, TodoStatus,
-    ToolStateKind,
+    Message as IrMessage, MessageRole, Part, Session, SessionStatus, TodoItem, ToolStateKind, Usage,
 };
+use homecode_core::model_profile;
 use homecode_core::paths::AppPaths;
 use homecode_core::permission::Reply;
 use homecode_session::SessionEngine;
 use iced::font::Family;
 use iced::keyboard;
-use iced::widget::text::Wrapping;
-use iced::widget::{
-    button, column, container, horizontal_space, image, pick_list, progress_bar, row, scrollable,
-    text, text_editor, text_input, vertical_space,
-};
-use iced::{Alignment, Element, Font, Length, Padding, Size, Subscription, Task, Theme, window};
+use iced::widget::{scrollable, text_editor};
+use iced::{Element, Font, Size, Subscription, Task, Theme, window};
 use serde_json::Value;
 
-use crate::markdown;
 use crate::state::{
     FileChangeSummary, PersistedGuiState, collect_file_changes, discover_local_models,
 };
-use crate::theme::{self, ColorScheme, Palette};
-
-const INTER_TTF: &[u8] = include_bytes!("../../../assets/Inter.ttf");
-const LOGO_MARK_PNG: &[u8] = include_bytes!("../../../assets/home-logo-small.png");
-const WINDOW_ICON_PNG: &[u8] = include_bytes!("../../../assets/homecode-512.png");
+use crate::theme::{ColorScheme, Palette};
+use crate::views;
 
 #[derive(Debug, Clone)]
 pub struct LaunchOptions {
@@ -57,6 +49,13 @@ pub enum ConversationTab {
     Edits,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    General,
+    Providers,
+    Appearance,
+}
+
 #[derive(Debug, Clone)]
 pub struct PendingPermission {
     pub id: String,
@@ -73,6 +72,150 @@ pub struct PendingQuestion {
     pub session_id: String,
     pub questions: Value,
     pub custom_answer: String,
+    pub tab: usize,
+    pub answers: Vec<Vec<String>>,
+    pub custom: Vec<String>,
+    pub custom_on: Vec<bool>,
+    pub editing: bool,
+    pub focus: usize,
+}
+
+impl PendingQuestion {
+    fn new(id: String, session_id: String, questions: Value) -> Self {
+        let count = questions
+            .as_array()
+            .map(Vec::len)
+            .unwrap_or_default()
+            .max(1);
+        Self {
+            id,
+            session_id,
+            questions,
+            custom_answer: String::new(),
+            tab: 0,
+            answers: vec![Vec::new(); count],
+            custom: vec![String::new(); count],
+            custom_on: vec![false; count],
+            editing: false,
+            focus: 0,
+        }
+    }
+
+    pub fn parsed(&self) -> Vec<QuestionView> {
+        parse_questions(&self.questions)
+    }
+
+    pub fn current_tab(&self) -> usize {
+        self.tab.min(self.answers.len().saturating_sub(1))
+    }
+
+    pub fn answer_for(&self, index: usize) -> &[String] {
+        self.answers
+            .get(index)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    pub fn custom_value(&self, index: usize) -> &str {
+        self.custom.get(index).map(String::as_str).unwrap_or("")
+    }
+
+    pub fn custom_enabled(&self, index: usize) -> bool {
+        self.custom_on.get(index).copied().unwrap_or(false)
+    }
+
+    pub fn answered(&self, index: usize) -> bool {
+        !self.answer_for(index).is_empty()
+            || (self.custom_enabled(index) && !self.custom_value(index).trim().is_empty())
+    }
+
+    pub fn answers_json(&self, defs: &[QuestionView]) -> Value {
+        Value::Array(
+            defs.iter()
+                .enumerate()
+                .map(|(index, _)| {
+                    Value::Array(
+                        self.answer_for(index)
+                            .iter()
+                            .cloned()
+                            .map(Value::String)
+                            .collect(),
+                    )
+                })
+                .collect(),
+        )
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct QuestionOptionView {
+    pub label: String,
+    pub description: String,
+    pub recommended: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct QuestionView {
+    pub question: String,
+    pub header: String,
+    pub context: String,
+    pub options: Vec<QuestionOptionView>,
+    pub multiple: bool,
+    pub allow_custom: bool,
+}
+
+fn parse_questions(value: &Value) -> Vec<QuestionView> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|item| {
+            let options = item
+                .get("options")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|opt| {
+                    let label = opt.get("label").and_then(Value::as_str)?.to_string();
+                    Some(QuestionOptionView {
+                        label,
+                        description: opt
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        recommended: opt
+                            .get("recommended")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                    })
+                })
+                .collect();
+            QuestionView {
+                question: item
+                    .get("question")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Input requested by agent")
+                    .to_string(),
+                header: item
+                    .get("header")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                context: item
+                    .get("context")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                options,
+                multiple: item
+                    .get("multiple")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                allow_custom: item.get("custom").and_then(Value::as_bool).unwrap_or(true),
+            }
+        })
+        .collect()
 }
 
 #[derive(Clone)]
@@ -94,7 +237,9 @@ pub enum AppMsg {
     ToggleRightPanel,
     ToggleTheme,
     ToggleSearch,
+    CloseSearch,
     SearchChanged(String),
+    SearchSubmitted,
     ComposerAction(text_editor::Action),
     ComposerChanged(String),
     SubmitPrompt,
@@ -126,68 +271,141 @@ pub enum AppMsg {
         answer: String,
     },
     QuestionInputChanged(String),
+    QuestionTabChanged {
+        request_id: String,
+        tab: usize,
+    },
+    QuestionSelectOption {
+        request_id: String,
+        question_index: usize,
+        label: String,
+    },
+    QuestionCustomToggled {
+        request_id: String,
+        question_index: usize,
+    },
+    QuestionCustomChanged {
+        request_id: String,
+        question_index: usize,
+        value: String,
+    },
+    QuestionSubmit {
+        request_id: String,
+    },
+    QuestionReject {
+        request_id: String,
+    },
+    OpenSettings(SettingsTab),
+    CloseSettings,
+    SetSettingsTab(SettingsTab),
+    ToggleNewLayout,
+    ToggleAutoSave,
+    ToggleTaskProgress,
+    ToggleReasoningSummaries,
+    ToggleCheckUpdates,
+    SetUiFont(String),
+    SetCodeFont(String),
+    Tick,
+    Escape,
+    WindowResized(window::Id, Size),
+    MinimizeWindow,
+    ToggleMaximizeWindow,
+    CloseWindow,
     DismissError,
     Noop,
 }
 
+#[derive(Debug, Clone)]
+pub struct ContextUsage {
+    pub tokens: u64,
+    pub limit: u64,
+    pub percent: f32,
+    pub input: u64,
+    pub output: u64,
+    pub reasoning: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub cost: f64,
+    pub model_id: String,
+    pub provider_id: String,
+    pub model_label: String,
+    pub provider_label: String,
+}
+
 pub struct GuiState {
-    options: LaunchOptions,
-    paths: AppPaths,
-    persisted: PersistedGuiState,
-    engine: Option<Arc<SessionEngine>>,
-    init_error: Option<String>,
-    screen: Screen,
-    scheme: ColorScheme,
-    left_open: bool,
-    right_open: bool,
-    search_open: bool,
-    search_query: String,
-    conversation_tab: ConversationTab,
+    pub(crate) options: LaunchOptions,
+    pub(crate) paths: AppPaths,
+    pub(crate) persisted: PersistedGuiState,
+    pub(crate) engine: Option<Arc<SessionEngine>>,
+    pub(crate) init_error: Option<String>,
+    pub(crate) screen: Screen,
+    pub(crate) scheme: ColorScheme,
+    pub(crate) left_open: bool,
+    pub(crate) right_open: bool,
+    pub(crate) search_open: bool,
+    pub(crate) search_query: String,
+    pub(crate) settings_open: bool,
+    pub(crate) settings_tab: SettingsTab,
+    pub(crate) conversation_tab: ConversationTab,
 
-    sessions: Vec<Session>,
-    active_session_id: Option<String>,
-    messages: Vec<IrMessage>,
-    todos: Vec<TodoItem>,
-    session_status: SessionStatus,
-    branch: Option<String>,
+    pub(crate) sessions: Vec<Session>,
+    pub(crate) active_session_id: Option<String>,
+    pub(crate) messages: Vec<IrMessage>,
+    pub(crate) todos: Vec<TodoItem>,
+    pub(crate) session_status: SessionStatus,
+    pub(crate) branch: Option<String>,
 
-    composer_content: text_editor::Content,
-    pending_submit: Option<(String, u64)>,
-    next_run_id: u64,
-    active_runs: HashMap<String, u64>,
-    cancelling_runs: HashSet<String>,
-    selected_agent: String,
-    available_agents: Vec<String>,
-    selected_model: String,
-    available_models: Vec<String>,
-    discovering_models: bool,
+    pub(crate) composer_content: text_editor::Content,
+    pub(crate) pending_submit: Option<(String, u64)>,
+    pub(crate) next_run_id: u64,
+    pub(crate) active_runs: HashMap<String, u64>,
+    pub(crate) cancelling_runs: HashSet<String>,
+    pub(crate) selected_agent: String,
+    pub(crate) available_agents: Vec<String>,
+    pub(crate) selected_model: String,
+    pub(crate) available_models: Vec<String>,
+    pub(crate) discovering_models: bool,
 
-    collapsed_reasoning: HashSet<String>,
-    expanded_tools: HashSet<String>,
-    collapsed_diffs: HashSet<String>,
-    pending_permissions: Vec<PendingPermission>,
-    pending_questions: Vec<PendingQuestion>,
-    error_banner: Option<String>,
+    pub(crate) collapsed_reasoning: HashSet<String>,
+    pub(crate) expanded_tools: HashSet<String>,
+    pub(crate) collapsed_diffs: HashSet<String>,
+    pub(crate) pending_permissions: Vec<PendingPermission>,
+    pub(crate) pending_questions: Vec<PendingQuestion>,
+    pub(crate) error_banner: Option<String>,
 
-    follow_bottom: bool,
-    last_scroll_snap: Option<Instant>,
-    last_bus_latency_us: Option<u64>,
+    pub(crate) follow_bottom: bool,
+    pub(crate) last_scroll_snap: Option<Instant>,
+    pub(crate) last_bus_latency_us: Option<u64>,
+    pub(crate) scrollbar_visible_until: Option<Instant>,
+    pub(crate) now_ms: i64,
+    pub(crate) now_instant: Instant,
 
-    logo_handle: image::Handle,
-    feed_scroll_id: scrollable::Id,
+    pub(crate) window_id: Option<window::Id>,
+    pub(crate) window_width: f32,
+    pub(crate) window_height: f32,
+    pub(crate) window_maximized: bool,
+
+    pub(crate) feed_scroll_id: scrollable::Id,
 }
 
 pub fn run_gui(options: LaunchOptions) -> iced::Result {
-    let icon = window::icon::from_file_data(WINDOW_ICON_PNG, None).ok();
+    let icon =
+        window::icon::from_file_data(include_bytes!("../../../assets/homecode-512.png"), None).ok();
     let window_settings = window::Settings {
-        size: Size::new(1380.0, 860.0),
+        size: Size::new(1448.0, 986.0),
         min_size: Some(Size::new(920.0, 600.0)),
         icon,
         ..Default::default()
     };
 
     iced::application("HomeCode", GuiState::update, GuiState::view)
-        .font(INTER_TTF)
+        .font(include_bytes!("../../../assets/Inter.ttf").as_slice())
+        .font(include_bytes!("../../../assets/Montserrat-Regular.ttf").as_slice())
+        .font(include_bytes!("../../../assets/Montserrat-Medium.ttf").as_slice())
+        .font(include_bytes!("../../../assets/Montserrat-SemiBold.ttf").as_slice())
+        .font(include_bytes!("../../../assets/Montserrat-Bold.ttf").as_slice())
+        .font(include_bytes!("../../../assets/Montserrat-ExtraBold.ttf").as_slice())
+        .font(include_bytes!("../../../assets/Montserrat-Black.ttf").as_slice())
         .default_font(Font::with_name("Inter"))
         .theme(GuiState::iced_theme)
         .subscription(GuiState::subscription)
@@ -234,6 +452,8 @@ impl GuiState {
             right_open: persisted.right_open,
             search_open: false,
             search_query: String::new(),
+            settings_open: false,
+            settings_tab: SettingsTab::General,
             conversation_tab: ConversationTab::Messages,
             sessions: Vec::new(),
             active_session_id: options.initial_session,
@@ -260,18 +480,30 @@ impl GuiState {
             follow_bottom: true,
             last_scroll_snap: None,
             last_bus_latency_us: None,
-            logo_handle: image::Handle::from_bytes(LOGO_MARK_PNG),
+            scrollbar_visible_until: None,
+            now_ms: chrono::Utc::now().timestamp_millis(),
+            now_instant: Instant::now(),
+            window_id: None,
+            window_width: 1448.0,
+            window_height: 986.0,
+            window_maximized: false,
             feed_scroll_id: scrollable::Id::unique(),
         };
 
-        let init_task = Task::perform(
-            async move {
-                SessionEngine::init_with_paths(paths, dir, skip)
-                    .await
-                    .map(EngineHandle)
-            },
-            AppMsg::EngineReady,
-        );
+        let init_task = Task::batch([
+            Task::perform(
+                async move {
+                    SessionEngine::init_with_paths(paths, dir, skip)
+                        .await
+                        .map(EngineHandle)
+                },
+                AppMsg::EngineReady,
+            ),
+            window::get_latest().map(|id| match id {
+                Some(id) => AppMsg::WindowResized(id, Size::new(1448.0, 986.0)),
+                None => AppMsg::Noop,
+            }),
+        ]);
         (state, init_task)
     }
 
@@ -335,12 +567,20 @@ impl GuiState {
         self.conversation_tab
     }
 
+    pub fn active_session(&self) -> Option<&Session> {
+        let id = self.active_session_id.as_deref()?;
+        self.sessions.iter().find(|s| s.id == id)
+    }
+
+    pub fn active_title(&self) -> String {
+        self.active_session()
+            .map(|s| s.title.clone())
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| "New task".to_string())
+    }
+
     pub fn file_changes(&self) -> Vec<FileChangeSummary> {
-        let active_session = self
-            .active_session_id
-            .as_deref()
-            .and_then(|id| self.sessions.iter().find(|s| s.id == id));
-        collect_file_changes(active_session, &self.messages)
+        collect_file_changes(self.active_session(), &self.messages)
     }
 
     pub fn is_sending(&self) -> bool {
@@ -382,7 +622,131 @@ impl GuiState {
         self.last_bus_latency_us
     }
 
-    fn save_persisted(&mut self) {
+    pub fn context_usage(&self) -> ContextUsage {
+        let session = self.active_session();
+        let mut cost = 0.0f64;
+        for message in &self.messages {
+            if message.role == MessageRole::Assistant {
+                cost += message.cost;
+            }
+        }
+        let token_total = |usage: &Usage| -> u64 {
+            usage.input + usage.output + usage.reasoning + usage.cache.read + usage.cache.write
+        };
+        let last_with_tokens = self
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == MessageRole::Assistant && token_total(&m.tokens) > 0);
+        let usage = if let Some(message) = last_with_tokens {
+            message.tokens.clone()
+        } else {
+            self.messages
+                .iter()
+                .rev()
+                .find(|m| m.role == MessageRole::Assistant)
+                .map(|m| m.tokens.clone())
+                .or_else(|| session.map(|s| s.tokens.clone()))
+                .unwrap_or_default()
+        };
+        let tokens = token_total(&usage);
+
+        let last_assistant = self
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == MessageRole::Assistant);
+        let model_ref = last_assistant
+            .and_then(|m| m.model.clone())
+            .or_else(|| session.and_then(|s| s.model.clone()))
+            .or_else(|| {
+                (self.selected_model != "default")
+                    .then(|| parse_model_ref(&self.selected_model))
+                    .flatten()
+            });
+
+        let (provider_id, model_id) = model_ref
+            .as_ref()
+            .map(|m| (m.provider_id.clone(), m.model_id.clone()))
+            .unwrap_or_default();
+        let (provider_label, model_label) = if let Some(engine) = &self.engine {
+            let provider = engine.config.provider.get(&provider_id);
+            let provider_label = provider
+                .and_then(|p| p.name.clone())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| provider_id.clone());
+            let model_label = provider
+                .and_then(|p| p.models.get(&model_id))
+                .and_then(|m| m.name.clone())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| model_id.clone());
+            (provider_label, model_label)
+        } else {
+            (provider_id.clone(), model_id.clone())
+        };
+
+        let limit = if let (Some(engine), Some(model_ref)) = (&self.engine, &model_ref) {
+            model_profile::resolve_model_profile(
+                &engine.config,
+                &model_ref.provider_id,
+                &model_ref.model_id,
+            )
+            .effective_context_window
+        } else {
+            0
+        };
+        let percent = if limit > 0 {
+            ((tokens as f64 / limit as f64) * 100.0).min(100.0) as f32
+        } else {
+            0.0
+        };
+
+        ContextUsage {
+            tokens,
+            limit,
+            percent,
+            input: usage.input,
+            output: usage.output,
+            reasoning: usage.reasoning,
+            cache_read: usage.cache.read,
+            cache_write: usage.cache.write,
+            cost,
+            model_id,
+            provider_id,
+            model_label,
+            provider_label,
+        }
+    }
+
+    pub fn elapsed_label(&self) -> String {
+        let turn_start = self
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == MessageRole::User)
+            .map(|m| m.time_created);
+        let turn_end = self
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == MessageRole::Assistant)
+            .map(|m| m.time_completed.unwrap_or(self.now_ms))
+            .unwrap_or(self.now_ms);
+        let Some(start) = turn_start else {
+            return "0s".to_string();
+        };
+        let millis = (turn_end - start).max(0) as u64;
+        let seconds = millis / 1000;
+        if seconds < 60 {
+            format!("{seconds}s")
+        } else if seconds < 3600 {
+            format!("{}m {}s", seconds / 60, seconds % 60)
+        } else {
+            format!("{}h {}m", seconds / 3600, (seconds % 3600) / 60)
+        }
+    }
+
+    pub fn save_persisted(&mut self) {
         self.persisted.scheme = self.scheme;
         self.persisted.left_open = self.left_open;
         self.persisted.right_open = self.right_open;
@@ -398,31 +762,83 @@ impl GuiState {
         }
     }
 
-    fn palette(&self) -> Palette {
+    pub(crate) fn palette(&self) -> Palette {
         Palette::for_scheme(self.scheme)
     }
 
     pub fn subscription(&self) -> Subscription<AppMsg> {
-        let Some(engine) = &self.engine else {
-            return Subscription::none();
-        };
-        let bus = engine.bus.clone();
-        Subscription::run_with_id(
-            "homecode-engine-bus",
-            stream::unfold(bus.subscribe(), |mut rx| async move {
-                loop {
-                    match rx.recv().await {
-                        Ok(ev) => return Some((AppMsg::Bus(ev), rx)),
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+        let tick = iced::time::every(Duration::from_secs(1)).map(|_| AppMsg::Tick);
+        let resize = window::resize_events().map(|(id, size)| AppMsg::WindowResized(id, size));
+        let shortcuts = keyboard::on_key_press(handle_shortcut);
+        if let Some(engine) = &self.engine {
+            let bus = engine.bus.clone();
+            let bus_sub = Subscription::run_with_id(
+                "homecode-engine-bus",
+                stream::unfold(bus.subscribe(), |mut rx| async move {
+                    loop {
+                        match rx.recv().await {
+                            Ok(ev) => return Some((AppMsg::Bus(ev), rx)),
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                        }
                     }
-                }
-            }),
-        )
+                }),
+            );
+            Subscription::batch([bus_sub, tick, resize, shortcuts])
+        } else {
+            Subscription::batch([tick, resize, shortcuts])
+        }
     }
 
     pub fn update(&mut self, msg: AppMsg) -> Task<AppMsg> {
         match msg {
+            AppMsg::Tick => {
+                self.now_ms = chrono::Utc::now().timestamp_millis();
+                self.now_instant = Instant::now();
+                Task::none()
+            }
+            AppMsg::Escape => {
+                if self.settings_open {
+                    return self.update(AppMsg::CloseSettings);
+                }
+                if self.search_open {
+                    return self.update(AppMsg::CloseSearch);
+                }
+                if let Some(question) = self.pending_questions.iter().find(|q| {
+                    self.active_session_id
+                        .as_deref()
+                        .is_none_or(|sid| sid == q.session_id)
+                }) {
+                    let request_id = question.id.clone();
+                    return self.update(AppMsg::QuestionReject { request_id });
+                }
+                Task::none()
+            }
+            AppMsg::WindowResized(id, size) => {
+                self.window_id = Some(id);
+                self.window_width = size.width;
+                self.window_height = size.height;
+                Task::none()
+            }
+            AppMsg::MinimizeWindow => {
+                if let Some(id) = self.window_id {
+                    return window::minimize::<AppMsg>(id, true);
+                }
+                Task::none()
+            }
+            AppMsg::ToggleMaximizeWindow => {
+                if let Some(id) = self.window_id {
+                    self.window_maximized = !self.window_maximized;
+                    return window::toggle_maximize::<AppMsg>(id);
+                }
+                Task::none()
+            }
+            AppMsg::CloseWindow => {
+                if let Some(id) = self.window_id {
+                    return window::close::<AppMsg>(id);
+                }
+                Task::none()
+            }
             AppMsg::EngineReady(Ok(EngineHandle(engine))) => {
                 self.engine = Some(engine.clone());
                 let mut agents = engine
@@ -489,7 +905,26 @@ impl GuiState {
                 Task::none()
             }
             AppMsg::SwitchScreen(screen) => {
+                if screen == Screen::Settings {
+                    self.settings_open = true;
+                }
                 self.screen = screen;
+                Task::none()
+            }
+            AppMsg::OpenSettings(tab) => {
+                self.settings_tab = tab;
+                self.settings_open = true;
+                Task::none()
+            }
+            AppMsg::CloseSettings => {
+                self.settings_open = false;
+                if self.screen == Screen::Settings {
+                    self.screen = Screen::Dashboard;
+                }
+                Task::none()
+            }
+            AppMsg::SetSettingsTab(tab) => {
+                self.settings_tab = tab;
                 Task::none()
             }
             AppMsg::ToggleLeftPanel => {
@@ -510,6 +945,55 @@ impl GuiState {
                 self.save_persisted();
                 Task::none()
             }
+            AppMsg::ToggleNewLayout => {
+                self.persisted.new_layout_designs = !self.persisted.new_layout_designs;
+                if let Err(err) = self.persisted.save(&self.paths) {
+                    self.error_banner = Some(err);
+                }
+                Task::none()
+            }
+            AppMsg::ToggleAutoSave => {
+                self.persisted.auto_save = !self.persisted.auto_save;
+                if let Err(err) = self.persisted.save(&self.paths) {
+                    self.error_banner = Some(err);
+                }
+                Task::none()
+            }
+            AppMsg::ToggleTaskProgress => {
+                self.persisted.show_task_progress = !self.persisted.show_task_progress;
+                if let Err(err) = self.persisted.save(&self.paths) {
+                    self.error_banner = Some(err);
+                }
+                Task::none()
+            }
+            AppMsg::ToggleReasoningSummaries => {
+                self.persisted.show_reasoning_summaries = !self.persisted.show_reasoning_summaries;
+                if let Err(err) = self.persisted.save(&self.paths) {
+                    self.error_banner = Some(err);
+                }
+                Task::none()
+            }
+            AppMsg::ToggleCheckUpdates => {
+                self.persisted.check_updates = !self.persisted.check_updates;
+                if let Err(err) = self.persisted.save(&self.paths) {
+                    self.error_banner = Some(err);
+                }
+                Task::none()
+            }
+            AppMsg::SetUiFont(font) => {
+                self.persisted.ui_font = font;
+                if let Err(err) = self.persisted.save(&self.paths) {
+                    self.error_banner = Some(err);
+                }
+                Task::none()
+            }
+            AppMsg::SetCodeFont(font) => {
+                self.persisted.code_font = font;
+                if let Err(err) = self.persisted.save(&self.paths) {
+                    self.error_banner = Some(err);
+                }
+                Task::none()
+            }
             AppMsg::ToggleSearch => {
                 self.search_open = !self.search_open;
                 if !self.search_open {
@@ -517,8 +1001,30 @@ impl GuiState {
                 }
                 Task::none()
             }
+            AppMsg::CloseSearch => {
+                self.search_open = false;
+                self.search_query.clear();
+                Task::none()
+            }
             AppMsg::SearchChanged(q) => {
                 self.search_query = q;
+                Task::none()
+            }
+            AppMsg::SearchSubmitted => {
+                let needle = self.search_query.trim().to_lowercase();
+                if !needle.is_empty()
+                    && let Some(session) = self
+                        .sessions
+                        .iter()
+                        .find(|s| {
+                            s.title.to_lowercase().contains(&needle) || s.id.contains(&needle)
+                        })
+                        .cloned()
+                {
+                    self.search_open = false;
+                    self.search_query.clear();
+                    return self.update(AppMsg::SelectSession(session.id));
+                }
                 Task::none()
             }
             AppMsg::ComposerAction(action) => {
@@ -587,13 +1093,12 @@ impl GuiState {
 
                 let run_id = self.next_run_id;
                 self.next_run_id += 1;
-                // Keep the draft in `composer_content` until the engine confirms handoff
-                // via `BusEvent::MessageUpdated` (User) or `PromptDone(Ok)`.
                 self.pending_submit = Some((sid.clone(), run_id));
                 self.active_runs.insert(sid.clone(), run_id);
                 self.cancelling_runs.remove(&sid);
                 self.session_status = SessionStatus::Busy;
                 self.screen = Screen::Agent;
+                self.settings_open = false;
                 self.error_banner = None;
                 self.follow_bottom = true;
 
@@ -674,8 +1179,11 @@ impl GuiState {
                 self.todos.clear();
                 self.session_status = SessionStatus::Idle;
                 self.screen = Screen::NewSession;
+                self.settings_open = false;
                 self.error_banner = None;
                 self.follow_bottom = true;
+                self.pending_permissions.clear();
+                self.pending_questions.clear();
                 self.selected_model = self
                     .persisted
                     .selected_model
@@ -693,6 +1201,7 @@ impl GuiState {
                     self.active_session_id = Some(sid.clone());
                     self.error_banner = None;
                     self.follow_bottom = true;
+                    self.settings_open = false;
                     self.session_status = if self.active_runs.contains_key(&sid) {
                         SessionStatus::Busy
                     } else {
@@ -798,6 +1307,7 @@ impl GuiState {
                 Task::none()
             }
             AppMsg::FeedScrolled(rel_y) => {
+                self.scrollbar_visible_until = Some(Instant::now() + Duration::from_millis(2500));
                 if self
                     .last_scroll_snap
                     .is_some_and(|t| t.elapsed() < Duration::from_millis(250))
@@ -827,16 +1337,150 @@ impl GuiState {
                 Task::none()
             }
             AppMsg::QuestionInputChanged(val) => {
-                if !self.pending_questions.is_empty() {
-                    let idx = self
-                        .pending_questions
-                        .iter()
-                        .position(|q| {
-                            self.active_session_id.as_deref() == Some(q.session_id.as_str())
-                        })
-                        .unwrap_or(0);
-                    self.pending_questions[idx].custom_answer = val;
+                let active_sid = self.active_session_id.clone();
+                let index = self
+                    .pending_questions
+                    .iter()
+                    .position(|q| active_sid.as_deref().is_none_or(|sid| sid == q.session_id))
+                    .or_else(|| (!self.pending_questions.is_empty()).then_some(0));
+                if let Some(index) = index {
+                    let question = &mut self.pending_questions[index];
+                    let tab = question.current_tab();
+                    let previous = question.custom.get(tab).cloned().unwrap_or_default();
+                    question.custom_answer = val.clone();
+                    if let Some(slot) = question.custom.get_mut(tab) {
+                        *slot = val;
+                    }
+                    update_custom_answer(question, tab, &previous);
                 }
+                Task::none()
+            }
+            AppMsg::QuestionTabChanged { request_id, tab } => {
+                if let Some(question) = self
+                    .pending_questions
+                    .iter_mut()
+                    .find(|q| q.id == request_id)
+                {
+                    let max_tab = question.answers.len().saturating_sub(1);
+                    question.tab = tab.min(max_tab);
+                    question.editing = false;
+                }
+                Task::none()
+            }
+            AppMsg::QuestionSelectOption {
+                request_id,
+                question_index,
+                label,
+            } => {
+                if let Some(question) = self
+                    .pending_questions
+                    .iter_mut()
+                    .find(|q| q.id == request_id)
+                {
+                    let defs = question.parsed();
+                    let multiple = defs
+                        .get(question_index)
+                        .map(|d| d.multiple)
+                        .unwrap_or(false);
+                    if question_index < question.answers.len() {
+                        if multiple {
+                            let current = &mut question.answers[question_index];
+                            if let Some(pos) = current.iter().position(|v| v == &label) {
+                                current.remove(pos);
+                            } else {
+                                current.push(label);
+                            }
+                        } else {
+                            question.answers[question_index] = vec![label];
+                            if let Some(flag) = question.custom_on.get_mut(question_index) {
+                                *flag = false;
+                            }
+                        }
+                        question.editing = false;
+                    }
+                }
+                Task::none()
+            }
+            AppMsg::QuestionCustomToggled {
+                request_id,
+                question_index,
+            } => {
+                if let Some(question) = self
+                    .pending_questions
+                    .iter_mut()
+                    .find(|q| q.id == request_id)
+                {
+                    let defs = question.parsed();
+                    let multiple = defs
+                        .get(question_index)
+                        .map(|d| d.multiple)
+                        .unwrap_or(false);
+                    if question_index < question.custom_on.len() {
+                        if multiple {
+                            let next = !question.custom_on[question_index];
+                            question.custom_on[question_index] = next;
+                            question.editing = next;
+                            if !next {
+                                let value = question.custom[question_index].trim().to_string();
+                                if !value.is_empty() {
+                                    question.answers[question_index]
+                                        .retain(|item| item.trim() != value);
+                                }
+                            } else {
+                                let previous = question.custom[question_index].clone();
+                                update_custom_answer(question, question_index, &previous);
+                            }
+                        } else {
+                            question.custom_on[question_index] = true;
+                            question.editing = true;
+                            let previous = String::new();
+                            update_custom_answer(question, question_index, &previous);
+                        }
+                    }
+                }
+                Task::none()
+            }
+            AppMsg::QuestionCustomChanged {
+                request_id,
+                question_index,
+                value,
+            } => {
+                if let Some(question) = self
+                    .pending_questions
+                    .iter_mut()
+                    .find(|q| q.id == request_id)
+                    && question_index < question.custom.len()
+                {
+                    let previous = question.custom[question_index].clone();
+                    question.custom_answer = value.clone();
+                    question.custom[question_index] = value;
+                    update_custom_answer(question, question_index, &previous);
+                }
+                Task::none()
+            }
+            AppMsg::QuestionSubmit { request_id } => {
+                let Some(index) = self
+                    .pending_questions
+                    .iter()
+                    .position(|q| q.id == request_id)
+                else {
+                    return Task::none();
+                };
+                let question = &self.pending_questions[index];
+                let defs = question.parsed();
+                let answers = question.answers_json(&defs);
+                if let Some(engine) = &self.engine
+                    && engine.questions.resolve(&request_id, answers)
+                {
+                    self.pending_questions.remove(index);
+                }
+                Task::none()
+            }
+            AppMsg::QuestionReject { request_id } => {
+                if let Some(engine) = &self.engine {
+                    let _ = engine.questions.reject(&request_id);
+                }
+                self.pending_questions.retain(|q| q.id != request_id);
                 Task::none()
             }
             AppMsg::AnswerQuestion { request_id, answer } => {
@@ -864,6 +1508,8 @@ impl GuiState {
         let mut is_delta = false;
         match event {
             BusEvent::SessionUpdated { info } => {
+                let info_id = info.id.clone();
+                let info_agent = info.agent.clone();
                 if let Some(existing) = self.sessions.iter_mut().find(|s| s.id == info.id) {
                     *existing = *info;
                 } else {
@@ -871,6 +1517,12 @@ impl GuiState {
                 }
                 self.sessions
                     .sort_by_key(|b| std::cmp::Reverse(b.time_updated));
+                if info_id == self.active_session_id.as_deref().unwrap_or("")
+                    && let Some(agent) = &info_agent
+                    && self.available_agents.contains(agent)
+                {
+                    self.selected_agent = agent.clone();
+                }
             }
             BusEvent::SessionStatus { session_id, status }
                 if self.active_session_id.as_deref() == Some(session_id.as_str()) =>
@@ -921,17 +1573,40 @@ impl GuiState {
             }
             BusEvent::PartUpdated { part } => {
                 let (sid, mid) = part_ids(&part);
-                if self.active_session_id.as_deref() == Some(sid)
-                    && let Some(msg) = self.messages.iter_mut().find(|m| m.id == mid)
-                {
+                if self.active_session_id.as_deref() == Some(sid) {
                     if matches!(*part, Part::Tool { ref state, .. } if state.status == ToolStateKind::Error)
                     {
                         self.expanded_tools.insert(part.id().to_string());
                     }
-                    if let Some(existing) = msg.parts.iter_mut().find(|p| p.id() == part.id()) {
-                        *existing = *part;
+                    if let Some(msg) = self.messages.iter_mut().find(|m| m.id == mid) {
+                        if let Some(existing) = msg.parts.iter_mut().find(|p| p.id() == part.id()) {
+                            *existing = *part;
+                        } else {
+                            msg.parts.push(*part);
+                        }
                     } else {
-                        msg.parts.push(*part);
+                        let now = chrono::Utc::now().timestamp_millis();
+                        let part_id = part.id().to_string();
+                        self.messages.push(IrMessage {
+                            id: mid.to_string(),
+                            session_id: sid.to_string(),
+                            role: MessageRole::Assistant,
+                            parent_id: None,
+                            agent: Some(self.selected_agent.clone()),
+                            model: None,
+                            system: None,
+                            finish_reason: None,
+                            error: None,
+                            cost: 0.0,
+                            tokens: Usage::default(),
+                            time_created: now,
+                            time_completed: None,
+                            parts: vec![*part],
+                        });
+                        if matches!(self.messages.last(), Some(IrMessage { parts, .. }) if parts.iter().any(|p| p.id() == part_id && matches!(p, Part::Tool { state, .. } if state.status == ToolStateKind::Error)))
+                        {
+                            self.expanded_tools.insert(part_id);
+                        }
                     }
                     snap = true;
                 }
@@ -984,14 +1659,16 @@ impl GuiState {
                 metadata,
                 always,
             } => {
-                self.pending_permissions.push(PendingPermission {
-                    id,
-                    session_id,
-                    permission,
-                    patterns,
-                    metadata,
-                    always,
-                });
+                if !self.pending_permissions.iter().any(|p| p.id == id) {
+                    self.pending_permissions.push(PendingPermission {
+                        id,
+                        session_id,
+                        permission,
+                        patterns,
+                        metadata,
+                        always,
+                    });
+                }
                 snap = true;
             }
             BusEvent::PermissionReplied { request_id, .. } => {
@@ -1002,15 +1679,14 @@ impl GuiState {
                 session_id,
                 questions,
             } => {
-                self.pending_questions.push(PendingQuestion {
-                    id,
-                    session_id,
-                    questions,
-                    custom_answer: String::new(),
-                });
+                if !self.pending_questions.iter().any(|q| q.id == id) {
+                    self.pending_questions
+                        .push(PendingQuestion::new(id, session_id, questions));
+                }
                 snap = true;
             }
-            BusEvent::QuestionReplied { request_id, .. } => {
+            BusEvent::QuestionReplied { request_id, .. }
+            | BusEvent::QuestionRejected { request_id, .. } => {
                 self.pending_questions.retain(|q| q.id != request_id);
             }
             BusEvent::TodoUpdated { session_id, todos }
@@ -1043,7 +1719,7 @@ impl GuiState {
         Task::none()
     }
 
-    fn refresh_models(&mut self, engine: &SessionEngine) {
+    pub(crate) fn refresh_models(&mut self, engine: &SessionEngine) {
         let mut models = vec!["default".to_string()];
         if let Some(m) = &engine.config.model
             && !models.contains(m)
@@ -1071,13 +1747,13 @@ impl GuiState {
         }
     }
 
-    fn refresh_sessions(&mut self, engine: &SessionEngine) {
+    pub(crate) fn refresh_sessions(&mut self, engine: &SessionEngine) {
         if let Ok(list) = engine.store.list_sessions(Some(&engine.project.id), 50) {
             self.sessions = list;
         }
     }
 
-    fn reload_messages_from_store(&mut self, engine: &SessionEngine, session_id: &str) {
+    pub(crate) fn reload_messages_from_store(&mut self, engine: &SessionEngine, session_id: &str) {
         if let Ok(msgs) = engine.store.load_messages(session_id) {
             self.messages = msgs;
         } else if let Ok(msgs) = engine.get_or_load_messages(session_id) {
@@ -1088,7 +1764,7 @@ impl GuiState {
         }
     }
 
-    fn load_session_into_view(&mut self, engine: &SessionEngine, session_id: &str) {
+    pub(crate) fn load_session_into_view(&mut self, engine: &SessionEngine, session_id: &str) {
         self.reload_messages_from_store(engine, session_id);
         self.branch = detect_git_branch(&self.options.workspace_dir);
 
@@ -1117,1641 +1793,51 @@ impl GuiState {
     }
 
     pub fn view(&self) -> Element<'_, AppMsg> {
-        let p = self.palette();
-        if let Some(err) = &self.init_error {
-            return container(
-                column![
-                    text("HomeCode failed to initialize").size(20).color(p.red),
-                    text(err).size(14).color(p.ink),
-                ]
-                .spacing(10),
-            )
-            .center(Length::Fill)
-            .style(move |_| theme::plain_bg(p.app_bg))
-            .into();
-        }
+        views::root(self)
+    }
+}
 
-        let topbar = self.view_topbar(p);
-        let mut body = row![].spacing(12).height(Length::Fill).width(Length::Fill);
-
-        if self.left_open {
-            body = body.push(self.view_left_sidebar(p));
-        }
-
-        let center = match self.screen {
-            Screen::NewSession => self.view_new_session(p),
-            Screen::Dashboard => self.view_dashboard(p),
-            Screen::Agent => self.view_agent(p),
-            Screen::Library => self.view_library(p),
-            Screen::Settings => self.view_settings(p),
-        };
-        body = body.push(
-            container(center)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(move |_| theme::surface(p.main_bg, p.border, 18.0)),
-        );
-
-        if self.right_open && self.screen == Screen::Agent {
-            body = body.push(self.view_right_context(p));
-        }
-
-        let mut root = column![topbar, body]
-            .spacing(0)
-            .padding(Padding {
-                top: 0.0,
-                right: 14.0,
-                bottom: 14.0,
-                left: 14.0,
-            })
-            .height(Length::Fill)
-            .width(Length::Fill);
-
-        if self.screen != Screen::Agent
-            && let Some(perm) = self.pending_permissions.first()
+fn handle_shortcut(key: keyboard::Key, modifiers: keyboard::Modifiers) -> Option<AppMsg> {
+    match key.as_ref() {
+        keyboard::Key::Character(ch)
+            if (modifiers.control() || modifiers.command()) && ch.eq_ignore_ascii_case("f") =>
         {
-            let sid = perm.session_id.clone();
-            root = root.push(
-                container(
-                    row![
-                        text(format!(
-                            "Permission required in background session: {} ({})",
-                            perm.permission,
-                            perm.patterns.join(", ")
-                        ))
-                        .size(12.5)
-                        .color(p.amber)
-                        .width(Length::Fill),
-                        button(text("Open Session →").size(12))
-                            .padding([4, 10])
-                            .on_press(AppMsg::SelectSession(sid))
-                            .style(theme::primary_button(p)),
-                    ]
-                    .spacing(10)
-                    .align_y(Alignment::Center),
-                )
-                .padding([8, 14])
-                .width(Length::Fill)
-                .style(move |_| theme::surface(p.card_bg, p.amber, 10.0)),
-            );
+            Some(AppMsg::ToggleSearch)
         }
-
-        container(root)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(move |_| theme::plain_bg(p.app_bg))
-            .into()
-    }
-
-    fn view_topbar(&self, p: Palette) -> Element<'_, AppMsg> {
-        let brand = button(
-            row![
-                image(self.logo_handle.clone()).width(26).height(26),
-                text("HomeCode").size(16).color(p.ink),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-        )
-        .padding([6, 8])
-        .on_press(AppMsg::SwitchScreen(Screen::NewSession))
-        .style(move |_, _| button::Style {
-            background: None,
-            text_color: p.ink,
-            ..Default::default()
-        });
-
-        let sidebar_btn = button(text(if self.left_open { "<" } else { ">" }).size(14))
-            .padding([6, 10])
-            .on_press(AppMsg::ToggleLeftPanel)
-            .style(theme::subtle_button(p));
-
-        let search_area: Element<'_, AppMsg> = if self.search_open {
-            row![
-                text_input("Search sessions...", &self.search_query)
-                    .on_input(AppMsg::SearchChanged)
-                    .padding([6, 10])
-                    .width(240)
-                    .style(theme::search_input(p)),
-                button(text("×").size(13))
-                    .padding([6, 9])
-                    .on_press(AppMsg::ToggleSearch)
-                    .style(theme::subtle_button(p)),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center)
-            .into()
-        } else {
-            button(text("Search").size(13))
-                .padding([6, 12])
-                .on_press(AppMsg::ToggleSearch)
-                .style(theme::subtle_button(p))
-                .into()
-        };
-
-        let (hg_ok, hm_ok) = self
-            .engine
-            .as_ref()
-            .map(|e| {
-                (
-                    e.companions.homegrep.is_available(),
-                    e.companions.homemem.is_available(),
-                )
-            })
-            .unwrap_or((false, false));
-
-        let companions = row![
-            status_chip(
-                if hg_ok { "HomeGrep •" } else { "Exact Grep" },
-                if hg_ok { p.green } else { p.muted },
-                p,
-            ),
-            status_chip(
-                if hm_ok { "HomeMem •" } else { "HomeMem off" },
-                if hm_ok { p.green } else { p.muted },
-                p,
-            ),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
-
-        let theme_btn = button(
-            text(match self.scheme {
-                ColorScheme::Light => "Dark",
-                ColorScheme::Dark => "Light",
-            })
-            .size(12.5),
-        )
-        .padding([6, 10])
-        .on_press(AppMsg::ToggleTheme)
-        .style(theme::subtle_button(p));
-
-        let right_btn = button(
-            text(if self.right_open {
-                "Context >"
-            } else {
-                "< Context"
-            })
-            .size(12.5),
-        )
-        .padding([6, 10])
-        .on_press(AppMsg::ToggleRightPanel)
-        .style(theme::subtle_button(p));
-
-        let new_btn = button(text("+ New Task").size(13))
-            .padding([7, 13])
-            .on_press(AppMsg::NewTask)
-            .style(theme::primary_button(p));
-
-        container(
-            row![
-                sidebar_btn,
-                brand,
-                search_area,
-                horizontal_space(),
-                companions,
-                theme_btn,
-                right_btn,
-                new_btn,
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-        )
-        .height(60)
-        .width(Length::Fill)
-        .padding([8, 6])
-        .into()
-    }
-
-    fn view_left_sidebar(&self, p: Palette) -> Element<'_, AppMsg> {
-        let nav_items = column![
-            nav_button(
-                "New Task",
-                self.screen == Screen::NewSession,
-                Screen::NewSession,
-                p
-            ),
-            nav_button(
-                "Dashboard",
-                self.screen == Screen::Dashboard,
-                Screen::Dashboard,
-                p
-            ),
-            nav_button("Agent", self.screen == Screen::Agent, Screen::Agent, p),
-            nav_button(
-                "Library",
-                self.screen == Screen::Library,
-                Screen::Library,
-                p
-            ),
-            nav_button(
-                "Settings",
-                self.screen == Screen::Settings,
-                Screen::Settings,
-                p
-            ),
-        ]
-        .spacing(4)
-        .width(Length::Fill);
-
-        let needle = self.search_query.trim().to_lowercase();
-        let filtered: Vec<&Session> = self
-            .sessions
-            .iter()
-            .filter(|s| {
-                needle.is_empty()
-                    || s.title.to_lowercase().contains(&needle)
-                    || s.id.to_lowercase().contains(&needle)
-            })
-            .take(20)
-            .collect();
-
-        let mut sessions_col = column![].spacing(4).width(Length::Fill);
-        if filtered.is_empty() {
-            sessions_col = sessions_col.push(
-                text(if self.engine.is_none() {
-                    "Loading..."
-                } else {
-                    "No sessions yet"
-                })
-                .size(12.5)
-                .color(p.muted),
-            );
-        } else {
-            for s in filtered {
-                let is_active = self.active_session_id.as_deref() == Some(s.id.as_str());
-                let sid = s.id.clone();
-                let title = if s.title.is_empty() {
-                    "Untitled session".to_string()
-                } else {
-                    s.title.clone()
-                };
-                sessions_col = sessions_col.push(
-                    row![
-                        button(
-                            column![
-                                text(title)
-                                    .size(13)
-                                    .color(if is_active { p.ink } else { p.muted }),
-                                text(format_ts_short(s.time_updated))
-                                    .size(11)
-                                    .color(p.muted),
-                            ]
-                            .spacing(2)
-                            .width(Length::Fill),
-                        )
-                        .width(Length::Fill)
-                        .padding([7, 10])
-                        .on_press(AppMsg::SelectSession(sid.clone()))
-                        .style(theme::pill_button(p, is_active)),
-                        button(text("×").size(12).color(p.muted))
-                            .padding([6, 8])
-                            .on_press(AppMsg::DeleteSession(sid))
-                            .style(theme::pill_button(p, false)),
-                    ]
-                    .spacing(4)
-                    .align_y(Alignment::Center),
-                );
-            }
-        }
-
-        let promo = container(
-            column![
-                text("• Build more tomorrow, today.")
-                    .size(12.5)
-                    .color(p.ink),
-                text(format!(
-                    "HomeCode v{} · {}",
-                    env!("CARGO_PKG_VERSION"),
-                    self.options
-                        .workspace_dir
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_else(|| "workspace".to_string())
-                ))
-                .size(11.5)
-                .color(p.muted),
-            ]
-            .spacing(4),
-        )
-        .padding([12, 12])
-        .width(Length::Fill)
-        .style(move |_| theme::surface(p.soft, p.border, 12.0));
-
-        container(
-            column![
-                nav_items,
-                vertical_space().height(12),
-                row![
-                    text("RECENT TASKS").size(11).color(p.muted),
-                    horizontal_space(),
-                    text(self.sessions.len().to_string())
-                        .size(11)
-                        .color(p.muted),
-                ]
-                .width(Length::Fill),
-                scrollable(sessions_col).height(Length::Fill),
-                promo,
-            ]
-            .spacing(8)
-            .width(Length::Fill)
-            .height(Length::Fill),
-        )
-        .width(248)
-        .height(Length::Fill)
-        .padding([12, 12])
-        .style(move |_| theme::surface(p.panel, p.border, 18.0))
-        .into()
-    }
-
-    fn view_new_session(&self, p: Palette) -> Element<'_, AppMsg> {
-        let header = column![
-            image(self.logo_handle.clone()).width(48).height(48),
-            text("What are we building today?").size(26).color(p.ink),
-            text(format!(
-                "Workspace: {}",
-                self.options.workspace_dir.display()
-            ))
-            .size(13)
-            .color(p.muted),
-        ]
-        .spacing(10)
-        .align_x(Alignment::Center);
-
-        let composer =
-            self.view_composer_card(p, "Describe a coding task, refactor, or question...");
-
-        let starters = row![
-            starter_chip("Explain repository structure", p),
-            starter_chip("Review git status & recent commits", p),
-            starter_chip("Run checks & fix warnings", p),
-        ]
-        .spacing(8)
-        .wrap();
-
-        let mut content = column![header, composer, starters]
-            .spacing(22)
-            .max_width(760)
-            .align_x(Alignment::Center);
-
-        if let Some(err) = &self.error_banner {
-            content = content.push(render_error_banner(err, p));
-        }
-
-        container(content).center(Length::Fill).padding(32).into()
-    }
-
-    fn view_dashboard(&self, p: Palette) -> Element<'_, AppMsg> {
-        let project_name = self
-            .options
-            .workspace_dir
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "HomeCode".to_string());
-
-        let resume_card: Element<'_, AppMsg> = if let Some(latest) = self.sessions.first() {
-            let sid = latest.id.clone();
-            container(
-                row![
-                    column![
-                        text("RESUME LATEST TASK").size(11).color(p.muted),
-                        text(&latest.title).size(18).color(p.ink),
-                        text(format!("Updated {}", format_ts_short(latest.time_updated)))
-                            .size(12.5)
-                            .color(p.muted),
-                    ]
-                    .spacing(4)
-                    .width(Length::Fill),
-                    button(text("Open Session →").size(13.5))
-                        .padding([10, 16])
-                        .on_press(AppMsg::SelectSession(sid))
-                        .style(theme::primary_button(p)),
-                ]
-                .spacing(16)
-                .align_y(Alignment::Center),
-            )
-            .padding(20)
-            .width(Length::Fill)
-            .style(move |_| theme::card_shadow(p.card_bg, p.border, 16.0))
-            .into()
-        } else {
-            container(
-                row![
-                    column![
-                        text("READY").size(11).color(p.muted),
-                        text("Start your first session").size(18).color(p.ink),
-                        text("Local-first AI engineering with native Rust speed")
-                            .size(13)
-                            .color(p.muted),
-                    ]
-                    .spacing(4)
-                    .width(Length::Fill),
-                    button(text("+ New Task").size(13.5))
-                        .padding([10, 16])
-                        .on_press(AppMsg::NewTask)
-                        .style(theme::primary_button(p)),
-                ]
-                .spacing(16)
-                .align_y(Alignment::Center),
-            )
-            .padding(20)
-            .width(Length::Fill)
-            .style(move |_| theme::card_shadow(p.card_bg, p.border, 16.0))
-            .into()
-        };
-
-        let (hg, hm) = self
-            .engine
-            .as_ref()
-            .map(|e| {
-                (
-                    e.companions.homegrep.is_available(),
-                    e.companions.homemem.is_available(),
-                )
-            })
-            .unwrap_or((false, false));
-
-        let stats = row![
-            stat_card(
-                "Sessions",
-                &self.sessions.len().to_string(),
-                "Stored in SQLite",
-                p
-            ),
-            stat_card(
-                "Companions",
-                &format!("{}/2", usize::from(hg) + usize::from(hm)),
-                if hg && hm {
-                    "HomeGrep + HomeMem"
-                } else if hg {
-                    "HomeGrep active"
-                } else if hm {
-                    "HomeMem active"
-                } else {
-                    "Built-in exact grep"
-                },
-                p,
-            ),
-            stat_card(
-                "Workspace",
-                &project_name,
-                self.branch.as_deref().unwrap_or("no vcs branch"),
-                p,
-            ),
-        ]
-        .spacing(14)
-        .width(Length::Fill);
-
-        let mut recent_list = column![].spacing(8).width(Length::Fill);
-        for s in self.sessions.iter().take(8) {
-            let sid = s.id.clone();
-            let tokens = s.tokens.input + s.tokens.output;
-            recent_list = recent_list.push(
-                button(
-                    row![
-                        column![
-                            text(&s.title).size(14).color(p.ink),
-                            text(format!(
-                                "{} · {} tokens",
-                                format_ts_short(s.time_updated),
-                                tokens
-                            ))
-                            .size(12)
-                            .color(p.muted),
-                        ]
-                        .spacing(3)
-                        .width(Length::Fill),
-                        text("Open →").size(12.5).color(p.blue),
-                    ]
-                    .align_y(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .padding([12, 14])
-                .on_press(AppMsg::SelectSession(sid))
-                .style(theme::subtle_button(p)),
-            );
-        }
-
-        let mut dash_col = column![
-            text("Dashboard").size(22).color(p.ink),
-            resume_card,
-            stats,
-            text("Recent Sessions").size(16).color(p.ink),
-            recent_list,
-        ]
-        .spacing(18)
-        .padding(24)
-        .width(Length::Fill);
-
-        if let Some(err) = &self.error_banner {
-            dash_col = dash_col.push(render_error_banner(err, p));
-        }
-
-        scrollable(dash_col).height(Length::Fill).into()
-    }
-
-    fn view_agent(&self, p: Palette) -> Element<'_, AppMsg> {
-        let total_tokens: u64 = self
-            .messages
-            .iter()
-            .map(|m| m.tokens.input + m.tokens.output + m.tokens.reasoning)
-            .sum();
-
-        let is_sending = self.is_sending();
-        let is_cancelling = self.is_cancelling();
-        let (status_label, status_color) = if is_cancelling {
-            ("Cancelling...", p.amber)
-        } else {
-            match &self.session_status {
-                SessionStatus::Busy => ("Streaming...", p.green),
-                SessionStatus::Retry { attempt, .. } => {
-                    if *attempt > 0 {
-                        ("Retrying...", p.amber)
-                    } else {
-                        ("Working", p.amber)
-                    }
-                }
-                SessionStatus::Idle => ("Ready", p.muted),
-            }
-        };
-
-        let toolbar = container(
-            row![
-                row![
-                    button(text("Messages").size(13))
-                        .padding([6, 12])
-                        .on_press(AppMsg::SwitchConversationTab(ConversationTab::Messages))
-                        .style(theme::pill_button(
-                            p,
-                            self.conversation_tab == ConversationTab::Messages
-                        )),
-                    button(text("Edits").size(13))
-                        .padding([6, 12])
-                        .on_press(AppMsg::SwitchConversationTab(ConversationTab::Edits))
-                        .style(theme::pill_button(
-                            p,
-                            self.conversation_tab == ConversationTab::Edits
-                        )),
-                ]
-                .spacing(4),
-                horizontal_space(),
-                status_chip(status_label, status_color, p),
-                text(format!("{total_tokens} tok"))
-                    .size(12.5)
-                    .color(p.muted),
-                if is_sending {
-                    Element::from(
-                        button(text(if is_cancelling { "Stopping..." } else { "Stop" }).size(12.5))
-                            .padding([6, 12])
-                            .on_press(AppMsg::CancelRun)
-                            .style(theme::action_chip(p.soft, p.red, p.red)),
-                    )
-                } else {
-                    Element::from(horizontal_space().width(0))
-                }
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-        )
-        .padding([12, 18])
-        .width(Length::Fill);
-
-        let files = self.file_changes();
-
-        let main_feed: Element<'_, AppMsg> = match self.conversation_tab {
-            ConversationTab::Messages => {
-                let mut feed = column![]
-                    .spacing(14)
-                    .padding(Padding {
-                        top: 8.0,
-                        right: 22.0,
-                        bottom: 18.0,
-                        left: 22.0,
-                    })
-                    .width(Length::Fill);
-                if self.messages.is_empty() {
-                    feed = feed.push(
-                        container(
-                            column![
-                                text("No messages in this session yet")
-                                    .size(15)
-                                    .color(p.ink),
-                                text("Write a prompt below to get started.")
-                                    .size(13)
-                                    .color(p.muted),
-                            ]
-                            .spacing(4),
-                        )
-                        .padding(24)
-                        .width(Length::Fill)
-                        .style(move |_| theme::surface(p.soft, p.border, 12.0)),
-                    );
-                } else {
-                    for msg in &self.messages {
-                        feed = feed.push(self.view_message_card(msg, p));
-                    }
-                }
-                scrollable(feed)
-                    .id(self.feed_scroll_id.clone())
-                    .on_scroll(|vp| AppMsg::FeedScrolled(vp.relative_offset().y))
-                    .height(Length::Fill)
-                    .width(Length::Fill)
-                    .into()
-            }
-            ConversationTab::Edits => {
-                let mut edit_col = column![
-                    text("Files Changed").size(17).color(p.ink),
-                    text(format!("{} files touched in this session", files.len()))
-                        .size(13)
-                        .color(p.muted),
-                ]
-                .spacing(10)
-                .padding(22)
-                .width(Length::Fill);
-
-                for f in files {
-                    let path_key = f.path.clone();
-                    let show_diff = f.patch.is_some() && !self.collapsed_diffs.contains(&f.path);
-                    let header = button(
-                        row![
-                            text(if f.patch.is_some() {
-                                if show_diff { "v" } else { ">" }
-                            } else {
-                                "•"
-                            })
-                            .size(12)
-                            .color(p.muted),
-                            text(f.status).size(12).color(p.blue),
-                            text(f.path).size(13).color(p.ink).width(Length::Fill),
-                            text(format!("+{} -{}", f.additions, f.deletions))
-                                .size(12.5)
-                                .color(p.green),
-                        ]
-                        .spacing(10)
-                        .align_y(Alignment::Center),
-                    )
-                    .padding([10, 14])
-                    .width(Length::Fill)
-                    .on_press(AppMsg::ToggleEditDiff(path_key))
-                    .style(theme::subtle_button(p));
-
-                    let mut card_col = column![header].spacing(6).width(Length::Fill);
-                    if show_diff && let Some(patch_str) = &f.patch {
-                        card_col = card_col.push(render_unified_diff(patch_str, p));
-                    }
-
-                    edit_col = edit_col.push(
-                        container(card_col)
-                            .padding(6)
-                            .width(Length::Fill)
-                            .style(move |_| theme::surface(p.card_bg, p.border, 10.0)),
-                    );
-                }
-                scrollable(edit_col)
-                    .height(Length::Fill)
-                    .width(Length::Fill)
-                    .into()
-            }
-        };
-
-        let mut col = column![toolbar, main_feed]
-            .spacing(0)
-            .width(Length::Fill)
-            .height(Length::Fill);
-
-        if self.conversation_tab == ConversationTab::Messages
-            && !self.follow_bottom
-            && !self.messages.is_empty()
-        {
-            col = col.push(
-                container(
-                    row![
-                        horizontal_space(),
-                        button(text("↓ Jump to latest").size(12))
-                            .padding([5, 12])
-                            .on_press(AppMsg::JumpToLatest)
-                            .style(theme::subtle_button(p)),
-                    ]
-                    .width(Length::Fill),
-                )
-                .padding([4, 18]),
-            );
-        }
-
-        if let SessionStatus::Retry {
-            attempt, message, ..
-        } = &self.session_status
-            && *attempt > 0
-        {
-            col = col.push(
-                container(
-                    container(
-                        text(format!("Retry #{attempt}: {message}"))
-                            .size(12.5)
-                            .color(p.amber),
-                    )
-                    .padding([8, 16])
-                    .width(Length::Fill)
-                    .style(move |_| theme::surface(p.soft, p.amber, 10.0)),
-                )
-                .padding(Padding {
-                    top: 0.0,
-                    right: 18.0,
-                    bottom: 8.0,
-                    left: 18.0,
-                })
-                .width(Length::Fill),
-            );
-        }
-
-        if let Some(err) = &self.error_banner {
-            col = col.push(
-                container(render_error_banner(err, p))
-                    .padding(Padding {
-                        top: 0.0,
-                        right: 18.0,
-                        bottom: 8.0,
-                        left: 18.0,
-                    })
-                    .width(Length::Fill),
-            );
-        }
-
-        if let Some(perm) = self
-            .pending_permissions
-            .iter()
-            .find(|p| self.active_session_id.as_deref() == Some(p.session_id.as_str()))
-        {
-            let rid_once = perm.id.clone();
-            let rid_always = perm.id.clone();
-            let rid_reject = perm.id.clone();
-            let mut perm_col = column![
-                text(format!("Permission Required: {}", perm.permission))
-                    .size(14)
-                    .color(p.ink),
-                text(perm.patterns.join(", ")).size(12.5).color(p.muted),
-            ]
-            .spacing(8);
-
-            if let Some(cmd) = perm.metadata.get("command").and_then(Value::as_str) {
-                perm_col = perm_col.push(
-                    container(
-                        text(format!("$ {cmd}"))
-                            .size(12)
-                            .font(Font {
-                                family: Family::Monospace,
-                                ..Font::DEFAULT
-                            })
-                            .color(p.ink),
-                    )
-                    .padding([6, 10])
-                    .width(Length::Fill)
-                    .style(move |_| theme::surface(p.code_bg, p.border, 8.0)),
-                );
-            } else if let Some(diff) = perm.metadata.get("diff").and_then(Value::as_str)
-                && !diff.trim().is_empty()
-            {
-                let preview: String = diff.lines().take(16).collect::<Vec<_>>().join("\n");
-                perm_col = perm_col.push(render_unified_diff(&preview, p));
-            } else if let Some(reason) = perm.metadata.get("reason").and_then(Value::as_str) {
-                perm_col = perm_col.push(text(reason).size(12).color(p.amber));
-            }
-
-            perm_col = perm_col.push(
-                row![
-                    button(text("Allow Once").size(12.5))
-                        .padding([6, 12])
-                        .on_press(AppMsg::ReplyPermission {
-                            request_id: rid_once,
-                            reply: "once",
-                        })
-                        .style(theme::primary_button(p)),
-                    button(text("Always Allow").size(12.5))
-                        .padding([6, 12])
-                        .on_press(AppMsg::ReplyPermission {
-                            request_id: rid_always,
-                            reply: "always",
-                        })
-                        .style(theme::subtle_button(p)),
-                    button(text("Reject").size(12.5))
-                        .padding([6, 12])
-                        .on_press(AppMsg::ReplyPermission {
-                            request_id: rid_reject,
-                            reply: "reject",
-                        })
-                        .style(theme::action_chip(p.soft, p.red, p.red)),
-                ]
-                .spacing(8),
-            );
-
-            col = col.push(
-                container(
-                    container(perm_col)
-                        .padding(14)
-                        .width(Length::Fill)
-                        .style(move |_| theme::card_shadow(p.card_bg, p.amber, 12.0)),
-                )
-                .padding(Padding {
-                    top: 0.0,
-                    right: 18.0,
-                    bottom: 8.0,
-                    left: 18.0,
-                })
-                .width(Length::Fill),
-            );
-        }
-
-        if let Some(q) = self
-            .pending_questions
-            .iter()
-            .find(|q| self.active_session_id.as_deref() == Some(q.session_id.as_str()))
-        {
-            let rid = q.id.clone();
-            let first_q = q.questions.as_array().and_then(|arr| arr.first());
-            let qtext = first_q
-                .and_then(|item| item.get("question").and_then(|v| v.as_str()))
-                .unwrap_or("Input requested by agent");
-            let answer = q.custom_answer.clone();
-            let mut q_col = column![text(qtext).size(14).color(p.ink)].spacing(8);
-
-            if let Some(options) = first_q
-                .and_then(|item| item.get("options"))
-                .and_then(Value::as_array)
-                && !options.is_empty()
-            {
-                let mut opt_row = row![].spacing(8);
-                for opt in options {
-                    if let Some(label) = opt.get("label").and_then(Value::as_str) {
-                        opt_row = opt_row.push(
-                            button(text(label).size(12.5))
-                                .padding([6, 12])
-                                .on_press(AppMsg::AnswerQuestion {
-                                    request_id: rid.clone(),
-                                    answer: label.to_string(),
-                                })
-                                .style(theme::subtle_button(p)),
-                        );
-                    }
-                }
-                q_col = q_col.push(opt_row);
-            }
-
-            q_col = q_col.push(
-                row![
-                    text_input("Type answer...", &q.custom_answer)
-                        .on_input(AppMsg::QuestionInputChanged)
-                        .on_submit(AppMsg::AnswerQuestion {
-                            request_id: rid.clone(),
-                            answer: answer.clone(),
-                        })
-                        .padding([8, 10])
-                        .width(Length::Fill)
-                        .style(theme::search_input(p)),
-                    button(text("Send Answer").size(12.5))
-                        .padding([8, 12])
-                        .on_press_maybe((!answer.trim().is_empty()).then_some(
-                            AppMsg::AnswerQuestion {
-                                request_id: rid,
-                                answer,
-                            }
-                        ),)
-                        .style(theme::primary_button(p)),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            );
-
-            col = col.push(
-                container(
-                    container(q_col)
-                        .padding(14)
-                        .width(Length::Fill)
-                        .style(move |_| theme::card_shadow(p.card_bg, p.blue, 12.0)),
-                )
-                .padding(Padding {
-                    top: 0.0,
-                    right: 18.0,
-                    bottom: 8.0,
-                    left: 18.0,
-                })
-                .width(Length::Fill),
-            );
-        }
-
-        col.push(
-            container(self.view_composer_card(p, "Ask a follow-up or instruct HomeCode..."))
-                .padding(Padding {
-                    top: 0.0,
-                    right: 18.0,
-                    bottom: 16.0,
-                    left: 18.0,
-                })
-                .width(Length::Fill),
-        )
-        .into()
-    }
-
-    fn view_message_card<'a>(&'a self, msg: &'a IrMessage, p: Palette) -> Element<'a, AppMsg> {
-        let mut inner = column![].spacing(8).width(Length::Fill);
-
-        if msg.role == MessageRole::User {
-            for part in &msg.parts {
-                if let Part::Text { text: content, .. } = part {
-                    inner = inner.push(text(content).size(14).color(p.ink));
-                }
-            }
-            return container(column![text("You").size(11.5).color(p.muted), inner,].spacing(4))
-                .padding([12, 16])
-                .width(Length::Fill)
-                .style(move |_| theme::surface(p.soft, p.border, 14.0))
-                .into();
-        }
-
-        let agent_label = msg.agent.as_deref().unwrap_or("assistant");
-        let model_label = msg
-            .model
-            .as_ref()
-            .map(|m| format!("{}/{}", m.provider_id, m.model_id))
-            .unwrap_or_default();
-
-        inner = inner.push(
-            row![
-                text(agent_label).size(12).color(p.blue),
-                text(model_label).size(11.5).color(p.muted),
-            ]
-            .spacing(8),
-        );
-
-        for part in &msg.parts {
-            match part {
-                Part::Reasoning {
-                    id, text: thought, ..
-                } => {
-                    if thought.trim().is_empty() {
-                        continue;
-                    }
-                    let expanded = !self.collapsed_reasoning.contains(id);
-                    let pid = id.clone();
-                    let header = button(
-                        row![
-                            text(if expanded { "v Thinking" } else { "> Thinking" })
-                                .size(12)
-                                .color(p.muted),
-                            horizontal_space(),
-                            text(format!("{} chars", thought.len()))
-                                .size(11.5)
-                                .color(p.muted),
-                        ]
-                        .width(Length::Fill),
-                    )
-                    .padding([6, 10])
-                    .width(Length::Fill)
-                    .on_press(AppMsg::ToggleReasoning(pid))
-                    .style(theme::subtle_button(p));
-
-                    let mut r_col = column![header].spacing(6).width(Length::Fill);
-                    if expanded {
-                        r_col = r_col.push(
-                            container(text(thought).size(12.5).color(p.muted))
-                                .padding([8, 12])
-                                .width(Length::Fill)
-                                .style(move |_| theme::surface(p.code_bg, p.border, 8.0)),
-                        );
-                    }
-                    inner = inner.push(r_col);
-                }
-                Part::Text { text: content, .. } => {
-                    if !content.is_empty() {
-                        inner = inner.push(markdown::render_markdown(content, p));
-                    }
-                }
-                Part::Tool {
-                    id, tool, state, ..
-                } => {
-                    let expanded = self.expanded_tools.contains(id);
-                    let tid = id.clone();
-                    let status_color = match state.status {
-                        ToolStateKind::Completed => p.green,
-                        ToolStateKind::Error => p.red,
-                        ToolStateKind::Running => p.amber,
-                        ToolStateKind::Pending => p.muted,
-                    };
-                    let duration_lbl = match (state.time_start, state.time_end) {
-                        (Some(s), Some(e)) if e >= s => {
-                            format!("{:.2}s", (e - s) as f64 / 1000.0)
-                        }
-                        _ => String::new(),
-                    };
-                    let title = state.title.as_deref().unwrap_or(tool.as_str());
-                    let summary = button(
-                        row![
-                            text(if expanded { "v" } else { ">" })
-                                .size(12)
-                                .color(p.muted),
-                            text(tool).size(12).color(p.blue),
-                            text(title).size(12.5).color(p.ink).width(Length::Fill),
-                            text(duration_lbl).size(11).color(p.muted),
-                            text(format!("{:?}", state.status))
-                                .size(11.5)
-                                .color(status_color),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center),
-                    )
-                    .padding([8, 12])
-                    .width(Length::Fill)
-                    .on_press(AppMsg::ToggleTool(tid))
-                    .style(theme::subtle_button(p));
-
-                    let mut t_col = column![summary].spacing(6).width(Length::Fill);
-                    if !expanded
-                        && state.status == ToolStateKind::Error
-                        && let Some(err) = &state.error
-                    {
-                        t_col = t_col.push(text(err).size(12).color(p.red));
-                    }
-                    if expanded {
-                        let input_str = serde_json::to_string_pretty(&state.input)
-                            .unwrap_or_else(|_| state.input.to_string());
-                        let out_str = state
-                            .output
-                            .as_deref()
-                            .or(state.error.as_deref())
-                            .unwrap_or("");
-                        let preview: String = out_str.chars().take(1600).collect();
-                        let mut detail_col = column![
-                            text("INPUT").size(10.5).color(p.muted),
-                            text(input_str)
-                                .size(12)
-                                .font(Font {
-                                    family: Family::Monospace,
-                                    ..Font::DEFAULT
-                                })
-                                .color(p.ink),
-                            text(if state.status == ToolStateKind::Error {
-                                "ERROR"
-                            } else {
-                                "OUTPUT"
-                            })
-                            .size(10.5)
-                            .color(
-                                if state.status == ToolStateKind::Error {
-                                    p.red
-                                } else {
-                                    p.muted
-                                }
-                            ),
-                            text(preview)
-                                .size(12)
-                                .color(if state.status == ToolStateKind::Error {
-                                    p.red
-                                } else {
-                                    p.ink
-                                }),
-                        ]
-                        .spacing(6);
-
-                        if let Some(diff) = state.metadata.get("diff").and_then(Value::as_str)
-                            && !diff.trim().is_empty()
-                        {
-                            detail_col = detail_col.push(text("DIFF").size(10.5).color(p.muted));
-                            detail_col = detail_col.push(render_unified_diff(diff, p));
-                        }
-
-                        t_col = t_col.push(
-                            container(detail_col)
-                                .padding(10)
-                                .width(Length::Fill)
-                                .style(move |_| theme::surface(p.code_bg, p.border, 8.0)),
-                        );
-                    }
-                    inner = inner.push(t_col);
-                }
-                Part::Patch { files, .. } => {
-                    if !files.is_empty() {
-                        inner = inner.push(
-                            text(format!("Patch applied: {}", files.join(", ")))
-                                .size(12)
-                                .color(p.green),
-                        );
-                    }
-                }
-                Part::Subtask {
-                    agent, description, ..
-                } => {
-                    inner = inner.push(
-                        container(
-                            text(format!("Subtask @{agent}: {description}"))
-                                .size(12)
-                                .color(p.blue),
-                        )
-                        .padding([6, 10])
-                        .width(Length::Fill)
-                        .style(move |_| theme::surface(p.soft, p.border, 8.0)),
-                    );
-                }
-                Part::Compaction { auto, .. } => {
-                    inner = inner.push(
-                        text(if *auto {
-                            "— Auto context compaction —"
-                        } else {
-                            "— Context compacted —"
-                        })
-                        .size(11.5)
-                        .color(p.muted),
-                    );
-                }
-                Part::File { filename, mime, .. } => {
-                    let name = filename.as_deref().unwrap_or("attachment");
-                    inner = inner.push(
-                        text(format!("Attachment: {name} ({mime})"))
-                            .size(12)
-                            .color(p.muted),
-                    );
-                }
-                Part::StepFinish { .. } | Part::StepStart { .. } => {}
-            }
-        }
-
-        if let Some(err) = &msg.error {
-            inner = inner.push(text(err).size(13).color(p.red));
-        }
-
-        container(inner)
-            .padding([14, 16])
-            .width(Length::Fill)
-            .style(move |_| theme::surface(p.card_bg, p.border, 14.0))
-            .into()
-    }
-
-    fn view_composer_card<'a>(&'a self, p: Palette, placeholder: &'a str) -> Element<'a, AppMsg> {
-        let line_count = self.composer_content.line_count().clamp(2, 7);
-        let editor_height = (line_count as f32 * 20.0 + 18.0).clamp(56.0, 162.0);
-        let editor = text_editor(&self.composer_content)
-            .placeholder(placeholder)
-            .on_action(AppMsg::ComposerAction)
-            .key_binding(|key_press| {
-                if key_press.status != text_editor::Status::Focused {
-                    return None;
-                }
-                if matches!(
-                    key_press.key.as_ref(),
-                    keyboard::Key::Named(keyboard::key::Named::Enter)
-                ) && (key_press.modifiers.control() || key_press.modifiers.command())
-                {
-                    return Some(text_editor::Binding::Custom(AppMsg::SubmitPrompt));
-                }
-                text_editor::Binding::from_key_press(key_press)
-            })
-            .padding([10, 12])
-            .size(14)
-            .wrapping(Wrapping::WordOrGlyph)
-            .height(Length::Fixed(editor_height))
-            .style(theme::composer_editor(p));
-
-        let agent_picker = pick_list(
-            self.available_agents.as_slice(),
-            Some(&self.selected_agent),
-            AppMsg::SelectAgent,
-        )
-        .text_size(12.5)
-        .padding([6, 10]);
-
-        let model_picker = pick_list(
-            self.available_models.as_slice(),
-            Some(&self.selected_model),
-            AppMsg::SelectModel,
-        )
-        .text_size(12.5)
-        .padding([6, 10]);
-
-        let can_send = self.can_submit_prompt();
-        let send_btn = button(text("Send ↑").size(13))
-            .padding([8, 16])
-            .on_press_maybe(can_send.then_some(AppMsg::SubmitPrompt))
-            .style(theme::primary_button(p));
-
-        let mut controls = row![
-            row![text("Agent:").size(12).color(p.muted), agent_picker]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            row![text("Model:").size(12).color(p.muted), model_picker]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            text("Enter: newline · Ctrl+Enter: send")
-                .size(11)
-                .color(p.muted),
-        ]
-        .spacing(8);
-
-        if self.is_cancelling() {
-            controls = controls.push(
-                button(text("Cancelling...").size(13))
-                    .padding([8, 14])
-                    .on_press(AppMsg::CancelRun)
-                    .style(theme::action_chip(p.soft, p.amber, p.amber)),
-            );
-        } else if self.is_sending() {
-            controls = controls.push(
-                button(text("Stop").size(13))
-                    .padding([8, 14])
-                    .on_press(AppMsg::CancelRun)
-                    .style(theme::action_chip(p.soft, p.red, p.red)),
-            );
-        }
-
-        let footer = row![container(controls.wrap()).width(Length::Fill), send_btn]
-            .spacing(10)
-            .align_y(Alignment::Center);
-
-        container(column![editor, footer].spacing(10))
-            .padding(14)
-            .width(Length::Fill)
-            .style(move |_| theme::card_shadow(p.card_bg, p.border, 16.0))
-            .into()
-    }
-
-    fn view_right_context(&self, p: Palette) -> Element<'_, AppMsg> {
-        let active = self
-            .active_session_id
-            .as_deref()
-            .and_then(|id| self.sessions.iter().find(|s| s.id == id));
-
-        let project_name = self
-            .options
-            .workspace_dir
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "HomeCode".to_string());
-        let task_title = active
-            .map(|s| s.title.as_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("New Task");
-        let created = active
-            .map(|s| format_ts_short(s.time_created))
-            .unwrap_or_else(|| "Now".to_string());
-        let elapsed_lbl = format_elapsed(active, &self.messages);
-        let status_str = if self.is_cancelling() {
-            "Cancelling"
-        } else if self.is_sending() {
-            "Running"
-        } else {
-            "Idle"
-        };
-
-        let done_todos = self
-            .todos
-            .iter()
-            .filter(|t| t.status == TodoStatus::Completed)
-            .count();
-        let mut todo_col = column![].spacing(6).width(Length::Fill);
-        if self.todos.is_empty() {
-            todo_col = todo_col.push(text("No active TODO items").size(12).color(p.muted));
-        } else {
-            for t in &self.todos {
-                let (mark, col) = match t.status {
-                    TodoStatus::Completed => ("[x]", p.green),
-                    TodoStatus::InProgress => ("[•]", p.blue),
-                    TodoStatus::Pending => ("[ ]", p.muted),
-                    TodoStatus::Cancelled => ("[-]", p.red),
-                };
-                todo_col = todo_col.push(
-                    row![
-                        text(mark).size(12).color(col),
-                        text(&t.content).size(12.5).color(p.ink),
-                    ]
-                    .spacing(6),
-                );
-            }
-        }
-
-        let files = self.file_changes();
-        let modified_cnt = files.iter().filter(|f| f.status == "M").count();
-        let added_cnt = files.iter().filter(|f| f.status == "A").count();
-        let deleted_cnt = files.iter().filter(|f| f.status == "D").count();
-
-        let mut file_col = column![].spacing(4).width(Length::Fill);
-        for f in files.iter().take(12) {
-            file_col = file_col.push(
-                row![
-                    text(f.status.clone()).size(11.5).color(p.blue),
-                    text(f.path.clone())
-                        .size(12)
-                        .color(p.ink)
-                        .width(Length::Fill),
-                ]
-                .spacing(6),
-            );
-        }
-
-        let latest_tokens = self
-            .messages
-            .iter()
-            .rev()
-            .find(|m| m.role == MessageRole::Assistant)
-            .map(|m| m.tokens.input + m.tokens.output)
-            .unwrap_or(0);
-        let max_ctx: u64 = 128_000;
-        let pct = ((latest_tokens as f32 / max_ctx as f32) * 100.0).min(100.0);
-        let work_dir_str = self.options.workspace_dir.display().to_string();
-
-        let content = column![
-            row![
-                text("Task Context").size(16).color(p.ink),
-                horizontal_space(),
-                button(text("×").size(12))
-                    .padding([4, 7])
-                    .on_press(AppMsg::ToggleRightPanel)
-                    .style(theme::subtle_button(p)),
-            ]
-            .align_y(Alignment::Center),
-            meta_row("Project", &project_name, p),
-            meta_row("Task", task_title, p),
-            meta_row("Created", &created, p),
-            meta_row("Elapsed", &elapsed_lbl, p),
-            meta_row("Status", status_str, p),
-            meta_row("Branch", self.branch.as_deref().unwrap_or("-"), p),
-            meta_row("Work Dir", &work_dir_str, p),
-            container(
-                column![
-                    text("MODEL & AGENT").size(11).color(p.muted),
-                    text(&self.selected_model).size(13).color(p.ink),
-                    text(format!("Agent: {}", self.selected_agent))
-                        .size(12)
-                        .color(p.muted),
-                ]
-                .spacing(4),
-            )
-            .padding(10)
-            .width(Length::Fill)
-            .style(move |_| theme::surface(p.soft, p.border, 10.0)),
-            row![
-                text("RUN TODO").size(11).color(p.muted),
-                horizontal_space(),
-                text(format!("{done_todos} / {}", self.todos.len()))
-                    .size(11)
-                    .color(p.muted),
-            ],
-            todo_col,
-            row![
-                text("FILES CHANGED").size(11).color(p.muted),
-                horizontal_space(),
-                text(files.len().to_string()).size(11).color(p.muted),
-            ],
-            text(format!(
-                "{modified_cnt} modified · {added_cnt} created · {deleted_cnt} deleted"
-            ))
-            .size(11.5)
-            .color(p.muted),
-            file_col,
-            vertical_space().height(12),
-            row![
-                text("CONTEXT USAGE").size(11).color(p.muted),
-                horizontal_space(),
-                text(format!("{:.0}%", pct)).size(11.5).color(p.ink),
-            ],
-            progress_bar(0.0..=100.0, pct).height(6),
-            row![
-                text(format!("{latest_tokens} tokens"))
-                    .size(11)
-                    .color(p.muted),
-                horizontal_space(),
-                text("128k max").size(11).color(p.muted),
-            ],
-        ]
-        .spacing(10)
-        .width(Length::Fill);
-
-        container(scrollable(content).height(Length::Fill))
-            .width(300)
-            .height(Length::Fill)
-            .padding(14)
-            .style(move |_| theme::surface(p.panel, p.border, 18.0))
-            .into()
-    }
-
-    fn view_library(&self, p: Palette) -> Element<'_, AppMsg> {
-        let mut col = column![
-            text("Library & Capabilities").size(22).color(p.ink),
-            text("Agents, Skills, Native Tools, and Detected Companions")
-                .size(13)
-                .color(p.muted),
-        ]
-        .spacing(14)
-        .padding(24)
-        .width(Length::Fill);
-
-        if let Some(engine) = &self.engine {
-            let tools = engine.tools.all();
-            col = col.push(
-                container(
-                    column![
-                        text(format!("Native Tools ({})", tools.len()))
-                            .size(15)
-                            .color(p.ink),
-                        text(tools.iter().map(|t| t.id()).collect::<Vec<_>>().join(" · "))
-                            .size(13)
-                            .color(p.muted),
-                    ]
-                    .spacing(6),
-                )
-                .padding(16)
-                .width(Length::Fill)
-                .style(move |_| theme::surface(p.card_bg, p.border, 12.0)),
-            );
-
-            let skills = engine.skills.list();
-            col = col.push(
-                container(
-                    column![
-                        text(format!("Loaded Skills ({})", skills.len()))
-                            .size(15)
-                            .color(p.ink),
-                        text(if skills.is_empty() {
-                            "No workspace skills found".to_string()
-                        } else {
-                            skills
-                                .iter()
-                                .map(|s| s.name.as_str())
-                                .collect::<Vec<_>>()
-                                .join(" · ")
-                        })
-                        .size(13)
-                        .color(p.muted),
-                    ]
-                    .spacing(6),
-                )
-                .padding(16)
-                .width(Length::Fill)
-                .style(move |_| theme::surface(p.card_bg, p.border, 12.0)),
-            );
-
-            let commands = engine.commands.list();
-            col = col.push(
-                container(
-                    column![
-                        text(format!("Slash Commands ({})", commands.len()))
-                            .size(15)
-                            .color(p.ink),
-                        text(if commands.is_empty() {
-                            "Built-in engine ready".to_string()
-                        } else {
-                            commands
-                                .iter()
-                                .map(|c| format!("/{}", c.name))
-                                .collect::<Vec<_>>()
-                                .join(" · ")
-                        })
-                        .size(13)
-                        .color(p.muted),
-                    ]
-                    .spacing(6),
-                )
-                .padding(16)
-                .width(Length::Fill)
-                .style(move |_| theme::surface(p.card_bg, p.border, 12.0)),
-            );
-        }
-
-        scrollable(col).height(Length::Fill).into()
-    }
-
-    fn view_settings(&self, p: Palette) -> Element<'_, AppMsg> {
-        let theme_label = match self.scheme {
-            ColorScheme::Light => "Light (Switch to Dark)",
-            ColorScheme::Dark => "Dark (Switch to Light)",
-        };
-
-        let mut providers_col = column![].spacing(6);
-        if let Some(engine) = &self.engine {
-            for (pid, pcfg) in &engine.config.provider {
-                providers_col = providers_col.push(
-                    row![
-                        text(pid).size(13.5).color(p.ink).width(140),
-                        text(pcfg.base_url.as_deref().unwrap_or("(default endpoint)"))
-                            .size(13)
-                            .color(p.muted),
-                    ]
-                    .spacing(12),
-                );
-            }
-        }
-
-        scrollable(
-            column![
-                text("Settings").size(22).color(p.ink),
-                container(
-                    row![
-                        column![
-                            text("Color Theme").size(15).color(p.ink),
-                            text("Matches HomeCode Light & Dark palettes")
-                                .size(12.5)
-                                .color(p.muted),
-                        ]
-                        .spacing(3)
-                        .width(Length::Fill),
-                        button(text(theme_label).size(13))
-                            .padding([8, 14])
-                            .on_press(AppMsg::ToggleTheme)
-                            .style(theme::primary_button(p)),
-                    ]
-                    .align_y(Alignment::Center),
-                )
-                .padding(16)
-                .width(Length::Fill)
-                .style(move |_| theme::surface(p.card_bg, p.border, 12.0)),
-                container(
-                    column![
-                        row![
-                            text("Configured Providers & Local Models")
-                                .size(15)
-                                .color(p.ink)
-                                .width(Length::Fill),
-                            button(
-                                text(if self.discovering_models {
-                                    "Probing..."
-                                } else {
-                                    "Refresh Models"
-                                })
-                                .size(12.5),
-                            )
-                            .padding([6, 12])
-                            .on_press(AppMsg::RefreshModels)
-                            .style(theme::subtle_button(p)),
-                        ]
-                        .align_y(Alignment::Center),
-                        text(format!(
-                            "Active model: {} ({} available)",
-                            self.selected_model,
-                            self.available_models.len()
-                        ))
-                        .size(12.5)
-                        .color(p.muted),
-                        providers_col,
-                    ]
-                    .spacing(10),
-                )
-                .padding(16)
-                .width(Length::Fill)
-                .style(move |_| theme::surface(p.card_bg, p.border, 12.0)),
-            ]
-            .spacing(16)
-            .padding(24)
-            .width(Length::Fill),
-        )
-        .height(Length::Fill)
-        .into()
+        keyboard::Key::Named(keyboard::key::Named::Escape) => Some(AppMsg::Escape),
+        _ => None,
     }
 }
 
-fn nav_button<'a>(label: &'a str, active: bool, target: Screen, p: Palette) -> Element<'a, AppMsg> {
-    button(text(label).size(13.5))
-        .width(Length::Fill)
-        .padding([9, 12])
-        .on_press(AppMsg::SwitchScreen(target))
-        .style(theme::pill_button(p, active))
-        .into()
+fn update_custom_answer(question: &mut PendingQuestion, index: usize, previous: &str) {
+    if index >= question.custom.len() || index >= question.custom_on.len() {
+        return;
+    }
+    if !question.custom_on[index] {
+        return;
+    }
+    let trimmed = question.custom[index].trim().to_string();
+    let previous_trimmed = previous.trim().to_string();
+    let defs = question.parsed();
+    let multiple = defs.get(index).map(|d| d.multiple).unwrap_or(false);
+    if multiple {
+        let current = &mut question.answers[index];
+        if !previous_trimmed.is_empty() {
+            current.retain(|item| item.trim() != previous_trimmed);
+        }
+        if !trimmed.is_empty() && !current.iter().any(|item| item.trim() == trimmed) {
+            current.push(trimmed);
+        }
+    } else {
+        question.answers[index] = if trimmed.is_empty() {
+            Vec::new()
+        } else {
+            vec![trimmed]
+        };
+    }
 }
 
-fn status_chip<'a>(label: &'a str, color: iced::Color, p: Palette) -> Element<'a, AppMsg> {
-    container(text(label).size(11.5).color(color))
-        .padding([4, 9])
-        .style(move |_| theme::surface(p.soft, p.border, 999.0))
-        .into()
-}
-
-fn starter_chip<'a>(prompt: &'a str, p: Palette) -> Element<'a, AppMsg> {
-    button(text(prompt).size(12.5))
-        .padding([8, 12])
-        .on_press(AppMsg::UseStarterPrompt(prompt.to_string()))
-        .style(theme::subtle_button(p))
-        .into()
-}
-
-fn stat_card<'a>(title: &'a str, value: &str, subtitle: &str, p: Palette) -> Element<'a, AppMsg> {
-    container(
-        column![
-            text(title).size(12).color(p.muted),
-            text(value.to_string()).size(22).color(p.ink),
-            text(subtitle.to_string()).size(12).color(p.muted),
-        ]
-        .spacing(4),
-    )
-    .padding(16)
-    .width(Length::Fill)
-    .style(move |_| theme::surface(p.card_bg, p.border, 14.0))
-    .into()
-}
-
-fn meta_row<'a>(label: &'a str, value: &str, p: Palette) -> Element<'a, AppMsg> {
-    row![
-        text(label).size(12).color(p.muted).width(84),
-        text(value.to_string()).size(12).color(p.ink),
-    ]
-    .spacing(8)
-    .into()
-}
-
-fn part_ids(part: &Part) -> (&str, &str) {
+pub(crate) fn part_ids(part: &Part) -> (&str, &str) {
     match part {
         Part::Text {
             session_id,
@@ -2801,100 +1887,7 @@ fn part_ids(part: &Part) -> (&str, &str) {
     }
 }
 
-fn render_error_banner<'a>(err: &str, p: Palette) -> Element<'a, AppMsg> {
-    container(
-        row![
-            text(err.to_string())
-                .size(12.5)
-                .color(p.red)
-                .width(Length::Fill),
-            button(text("Dismiss").size(12))
-                .padding([4, 8])
-                .on_press(AppMsg::DismissError)
-                .style(theme::subtle_button(p)),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center),
-    )
-    .padding([8, 16])
-    .width(Length::Fill)
-    .style(move |_| theme::surface(p.soft, p.red, 10.0))
-    .into()
-}
-
-fn render_unified_diff<'a>(diff: &str, p: Palette) -> Element<'a, AppMsg> {
-    let mono = Font {
-        family: Family::Monospace,
-        ..Font::DEFAULT
-    };
-    let mut col = column![].spacing(2).width(Length::Fill);
-    for (count, line) in diff.lines().enumerate() {
-        if count >= 400 {
-            col = col.push(
-                text("... diff truncated at 400 lines ...")
-                    .size(11)
-                    .color(p.muted),
-            );
-            break;
-        }
-        let color = if line.starts_with('+') && !line.starts_with("+++") {
-            p.green
-        } else if line.starts_with('-') && !line.starts_with("---") {
-            p.red
-        } else if line.starts_with("@@") {
-            p.blue
-        } else {
-            p.muted
-        };
-        col = col.push(
-            text(line.to_string())
-                .size(11.5)
-                .font(mono)
-                .wrapping(Wrapping::WordOrGlyph)
-                .color(color),
-        );
-    }
-    container(col)
-        .padding([8, 12])
-        .width(Length::Fill)
-        .style(move |_| theme::surface(p.code_bg, p.border, 8.0))
-        .into()
-}
-
-fn format_elapsed(session: Option<&Session>, messages: &[IrMessage]) -> String {
-    let start = messages
-        .first()
-        .map(|m| m.time_created)
-        .or_else(|| session.map(|s| s.time_created));
-    let end = messages.iter().rev().find_map(|m| m.time_completed);
-    match (start, end) {
-        (Some(s), Some(e)) if e >= s => {
-            let secs = (e - s) as f64 / 1000.0;
-            if secs < 60.0 {
-                format!("{secs:.1}s")
-            } else {
-                format!("{:.1}m", secs / 60.0)
-            }
-        }
-        _ => "-".to_string(),
-    }
-}
-
-fn format_ts_short(ms: i64) -> String {
-    match Local.timestamp_millis_opt(ms).single() {
-        Some(dt) => {
-            let now: DateTime<Local> = Local::now();
-            if dt.date_naive() == now.date_naive() {
-                dt.format("%H:%M").to_string()
-            } else {
-                dt.format("%b %d").to_string()
-            }
-        }
-        None => "-".to_string(),
-    }
-}
-
-fn detect_git_branch(dir: &std::path::Path) -> Option<String> {
+pub(crate) fn detect_git_branch(dir: &std::path::Path) -> Option<String> {
     let out = std::process::Command::new("git")
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
         .current_dir(dir)
@@ -2905,4 +1898,60 @@ fn detect_git_branch(dir: &std::path::Path) -> Option<String> {
     }
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (!s.is_empty()).then_some(s)
+}
+
+pub(crate) fn format_ts_short(ms: i64) -> String {
+    match Local.timestamp_millis_opt(ms).single() {
+        Some(dt) => {
+            let now: DateTime<Local> = Local::now();
+            if dt.date_naive() == now.date_naive() {
+                dt.format("%H:%M").to_string()
+            } else {
+                dt.format("%b %d").to_string()
+            }
+        }
+        None => "—".to_string(),
+    }
+}
+
+pub(crate) fn format_ts_long(ms: i64) -> String {
+    match Local.timestamp_millis_opt(ms).single() {
+        Some(dt) => dt.format("%b %d, %Y, %H:%M").to_string(),
+        None => "—".to_string(),
+    }
+}
+
+pub(crate) fn format_number(value: u64) -> String {
+    let raw = value.to_string();
+    let mut out = String::new();
+    for (i, ch) in raw.chars().rev().enumerate() {
+        if i > 0 && i % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out.chars().rev().collect()
+}
+
+pub(crate) fn format_token_metric(value: u64) -> String {
+    if value >= 1000 {
+        format!("{:.1}K", value as f64 / 1000.0)
+    } else {
+        format_number(value)
+    }
+}
+
+pub(crate) fn mono_font() -> Font {
+    Font {
+        family: Family::Monospace,
+        ..Font::DEFAULT
+    }
+}
+
+pub(crate) fn heading_font(weight: iced::font::Weight) -> Font {
+    Font {
+        family: Family::Name("Montserrat"),
+        weight,
+        ..Font::DEFAULT
+    }
 }
