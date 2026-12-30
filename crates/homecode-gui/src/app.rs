@@ -1934,7 +1934,7 @@ fn detect_system_dark() -> bool {
         return true;
     }
 
-    matches!(dark_light::detect(), dark_light::Mode::Dark)
+    matches!(dark_light::detect(), Ok(dark_light::Mode::Dark))
 }
 
 fn gsettings_value(schema: &str, key: &str) -> Option<String> {

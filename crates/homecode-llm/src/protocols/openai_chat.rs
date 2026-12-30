@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use eventsource_stream::Eventsource;
+use crate::sse;
 use futures::StreamExt;
 use homecode_core::ir::{Message, MessageRole, Part, ToolStateKind, Usage};
 use reqwest::Client;
@@ -306,7 +306,7 @@ pub async fn stream(
         });
     }
 
-    let mut sse = response.bytes_stream().eventsource();
+    let mut sse = sse::events(response.bytes_stream());
     let mut atem_parser = use_atem.then(AtemStreamParser::new);
     let mut pending_tools: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
     let mut in_reasoning = false;

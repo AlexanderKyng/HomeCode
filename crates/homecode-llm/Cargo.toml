@@ -10,7 +10,6 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 bytes.workspace = true
-eventsource-stream.workspace = true
 futures.workspace = true
 homecode-core = { path = "../homecode-core" }
 once_cell.workspace = true

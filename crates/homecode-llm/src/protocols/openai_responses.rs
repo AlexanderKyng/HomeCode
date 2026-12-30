@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use eventsource_stream::Eventsource;
+use crate::sse;
 use futures::{SinkExt, StreamExt};
 use homecode_core::ir::{Message, MessageRole, Part, ToolStateKind, Usage};
 use reqwest::Client;
@@ -68,7 +68,7 @@ async fn stream_http(
         });
     }
 
-    let mut sse = response.bytes_stream().eventsource();
+    let mut sse = sse::events(response.bytes_stream());
     let mut state = StreamState::default();
 
     while let Some(frame) = sse.next().await {

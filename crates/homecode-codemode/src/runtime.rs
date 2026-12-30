@@ -400,29 +400,18 @@ fn run_sandboxed_js(
             .map_err(|e| e.to_string())?;
         then_attach
             .call::<_, ()>((promise_val,))
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        qctx.drain_jobs()
+            .map_err(|e| format!("Async job error: {e}"))
     });
 
     let result_json_str: Result<String, String> = match setup_res {
         Err(e) => Err(e),
-        Ok(()) => {
-            let mut job_err = None;
-            while rt.is_job_pending() {
-                if let Err(e) = rt.execute_pending_job() {
-                    job_err = Some(format!("Async job error: {e:?}"));
-                    break;
-                }
-            }
-            if let Some(e) = job_err {
-                Err(e)
-            } else {
-                resolved_box
-                    .lock()
-                    .ok()
-                    .and_then(|mut g| g.take())
-                    .unwrap_or_else(|| Err("Code Mode program did not settle".into()))
-            }
-        }
+        Ok(()) => resolved_box
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+            .unwrap_or_else(|| Err("Code Mode program did not settle".into())),
     };
 
     if timed_out.load(Ordering::Relaxed) {

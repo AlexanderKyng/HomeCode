@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use eventsource_stream::Eventsource;
+use crate::sse;
 use futures::StreamExt;
 use homecode_core::ir::{Message, MessageRole, Part, ToolStateKind, Usage};
 use reqwest::Client;
@@ -91,7 +91,7 @@ pub async fn stream(http: &Client, req: &LlmRequest, tx: EventSender) -> Result<
         });
     }
 
-    let mut sse = response.bytes_stream().eventsource();
+    let mut sse = sse::events(response.bytes_stream());
     let mut blocks: BTreeMap<usize, BlockKind> = BTreeMap::new();
     let mut usage = Usage::default();
     let mut finish_reason = String::from("stop");
