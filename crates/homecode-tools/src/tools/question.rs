@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -59,11 +61,49 @@ impl Tool for QuestionTool {
         let params: QuestionArgs = serde_json::from_value(args)
             .map_err(|e| format!("Invalid question parameters: {e}"))?;
 
-        let answers = ctx.questions.ask(&ctx.session_id, params.questions).await?;
+        let answers = ctx
+            .questions
+            .ask(&ctx.session_id, params.questions.clone())
+            .await?;
+        let formatted = params
+            .questions
+            .as_array()
+            .into_iter()
+            .flat_map(|items| items.iter())
+            .enumerate()
+            .map(|(index, item)| {
+                let question = item.get("question").and_then(Value::as_str).unwrap_or("");
+                let answer = answers
+                    .get(index)
+                    .and_then(Value::as_array)
+                    .map(|values| {
+                        values
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| "Unanswered".to_string());
+                format!("\"{question}\"=\"{answer}\"")
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let count = params
+            .questions
+            .as_array()
+            .map(Vec::len)
+            .unwrap_or_default();
 
         Ok(ToolOutput {
-            title: "User answered".into(),
-            output: serde_json::to_string_pretty(&answers).unwrap_or_else(|_| answers.to_string()),
+            title: format!(
+                "Asked {count} question{}",
+                if count == 1 { "" } else { "s" }
+            ),
+            output: format!(
+                "User has answered your questions: {formatted}. You can now continue with the user's answers in mind."
+            ),
+            metadata: BTreeMap::from([("answers".to_string(), answers)]),
             ..Default::default()
         })
     }

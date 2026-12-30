@@ -51,6 +51,7 @@ pub fn build_router(engine: Arc<SessionEngine>) -> Router {
         .route("/session/{id}/todo", get(list_todos))
         .route("/permission/{id}/reply", post(reply_permission))
         .route("/question/{id}/reply", post(reply_question))
+        .route("/question/{id}/reject", post(reject_question))
         .route("/auth/{provider}", put(put_auth))
         .route("/auth/{provider}", delete(delete_auth))
         .layer(CorsLayer::permissive())
@@ -332,6 +333,14 @@ async fn reply_question(
     Json(body): Json<QuestionReplyBody>,
 ) -> impl IntoResponse {
     let ok = state.engine.questions.resolve(&id, body.answers);
+    (StatusCode::OK, Json(json!(ok)))
+}
+
+async fn reject_question(
+    State(state): State<ServerState>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let ok = state.engine.questions.reject(&id);
     (StatusCode::OK, Json(json!(ok)))
 }
 

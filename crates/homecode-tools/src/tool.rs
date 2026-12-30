@@ -83,7 +83,8 @@ pub trait TaskRunner: Send + Sync {
     }
 }
 
-type PendingQuestions = Arc<Mutex<HashMap<String, (String, oneshot::Sender<Value>)>>>;
+type PendingQuestions =
+    Arc<Mutex<HashMap<String, (String, oneshot::Sender<Result<Value, String>>)>>>;
 
 #[derive(Clone)]
 pub struct QuestionBroker {
@@ -143,24 +144,31 @@ impl QuestionBroker {
         // Bounded wait: an unanswered question must degrade into a visible
         // "unanswered" tool result, never a blocked session.
         let waited = tokio::time::timeout(self.timeout, rx).await;
-        let answers = match waited {
-            Ok(Ok(answers)) => {
+        match waited {
+            Ok(Ok(Ok(answers))) => {
                 self.bus.publish(BusEvent::QuestionReplied {
                     session_id: session_id.to_string(),
                     request_id: id,
                     answers: answers.clone(),
                 });
-                answers
+                Ok(answers)
             }
-            Ok(Err(_)) => unanswered("Question was cancelled or rejected"),
+            Ok(Ok(Err(reason))) => {
+                if let Ok(mut map) = self.pending.lock() {
+                    map.remove(&id);
+                }
+                Err(reason)
+            }
+            Ok(Err(_)) => Ok(unanswered("Question was cancelled or rejected")),
             Err(_) => {
                 if let Ok(mut map) = self.pending.lock() {
                     map.remove(&id);
                 }
-                unanswered("No answer within the timeout; no interactive user is available")
+                Ok(unanswered(
+                    "No answer within the timeout; no interactive user is available",
+                ))
             }
-        };
-        Ok(answers)
+        }
     }
 
     pub fn resolve(&self, request_id: &str, answers: Value) -> bool {
@@ -170,11 +178,41 @@ impl QuestionBroker {
             .ok()
             .and_then(|mut map| map.remove(request_id));
         if let Some((_, tx)) = sender {
-            let _ = tx.send(answers);
+            let _ = tx.send(Ok(answers));
             true
         } else {
             false
         }
+    }
+
+    pub fn reject(&self, request_id: &str) -> bool {
+        let entry = self
+            .pending
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(request_id));
+        if let Some((session_id, tx)) = entry {
+            self.bus.publish(BusEvent::QuestionRejected {
+                session_id,
+                request_id: request_id.to_string(),
+            });
+            let _ = tx.send(Err("The user dismissed this question".to_string()));
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn pending_for_session(&self, session_id: &str) -> Vec<String> {
+        self.pending
+            .lock()
+            .map(|map| {
+                map.iter()
+                    .filter(|(_, (sid, _))| sid == session_id)
+                    .map(|(id, _)| id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub fn cancel_session(&self, session_id: &str) -> usize {

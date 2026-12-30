@@ -102,6 +102,13 @@ pub enum BusEvent {
         request_id: String,
         answers: Value,
     },
+    #[serde(rename = "question.rejected")]
+    QuestionRejected {
+        #[serde(rename = "sessionID")]
+        session_id: String,
+        #[serde(rename = "requestID")]
+        request_id: String,
+    },
     #[serde(rename = "todo.updated")]
     TodoUpdated {
         #[serde(rename = "sessionID")]

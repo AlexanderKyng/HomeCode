@@ -311,16 +311,15 @@ impl SessionEngine {
         if let Some(m) = model_override {
             session.model = Some(m);
         }
-        if session.title == "New session" {
-            let trimmed: String = user_text
-                .lines()
-                .next()
-                .unwrap_or("New session")
-                .chars()
-                .take(48)
-                .collect();
-            if !trimmed.trim().is_empty() {
-                session.title = trimmed;
+        if is_default_title(&session.title) {
+            let title = derive_session_title(user_text);
+            if !title.is_empty() {
+                session.title = title;
+                session.time_updated = Utc::now().timestamp_millis();
+                let _ = self.store.upsert_session(&session);
+                self.bus.publish(BusEvent::SessionUpdated {
+                    info: Box::new(session.clone()),
+                });
             }
         }
 
@@ -2401,6 +2400,40 @@ fn fallback_agent(name: &str) -> AgentInfo {
         code_mode: false,
         code_mode_exclude: Vec::new(),
         options: BTreeMap::new(),
+    }
+}
+
+fn is_default_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    trimmed.is_empty()
+        || trimmed == "New session"
+        || trimmed == "New conversation"
+        || trimmed.starts_with("New session - ")
+        || trimmed.starts_with("Child session - ")
+}
+
+fn derive_session_title(user_text: &str) -> String {
+    let line = user_text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    let line = line
+        .trim_start_matches(['#', '>', '-', '*', ' ', '\t'])
+        .trim()
+        .replace(['`', '\r'], "");
+    let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return String::new();
+    }
+    let mut chars = collapsed.chars();
+    let preview: String = chars.by_ref().take(50).collect();
+    if chars.next().is_some() {
+        let mut shortened: String = preview.chars().take(47).collect();
+        shortened.push_str("...");
+        shortened
+    } else {
+        preview
     }
 }
 
