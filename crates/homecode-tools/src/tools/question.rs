@@ -18,7 +18,7 @@ impl Tool for QuestionTool {
     }
 
     fn description(&self) -> String {
-        "Ask the user one or more structured questions and wait for their answers.".to_string()
+        "Ask the user questions with structured options and wait for their answers. Put every blocking decision in this call, one question per decision. A decision is blocking when only the user can settle it (not the request, the code, or the project's conventions) and its answer changes what you do next; settle the rest yourself. The user may not have read your tool output, so make each item self-contained: write a short, direct question naming the subject, and put supporting background (status, findings, links, why you ask) in `context`. When you have a clear recommendation, put that option first and set `recommended: true` on it instead of writing \"(Recommended)\" in the label.".to_string()
     }
 
     fn parameters_schema(&self) -> Value {
@@ -32,13 +32,15 @@ impl Tool for QuestionTool {
                         "properties": {
                             "question": { "type": "string" },
                             "header": { "type": "string" },
+                            "context": { "type": "string", "description": "Self-contained background: status, findings, links, why the decision is needed" },
                             "options": {
                                 "type": "array",
                                 "items": {
                                     "type": "object",
                                     "properties": {
                                         "label": { "type": "string" },
-                                        "description": { "type": "string" }
+                                        "description": { "type": "string" },
+                                        "recommended": { "type": "boolean", "description": "Set true on the single recommended option, which must be listed first" }
                                     },
                                     "required": ["label"]
                                 }

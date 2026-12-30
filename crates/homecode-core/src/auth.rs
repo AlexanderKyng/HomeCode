@@ -111,6 +111,7 @@ impl AuthStore {
                 "GOOGLE_API_KEY",
             ],
             "openrouter" => &["OPENROUTER_API_KEY"],
+            "mistral" => &["MISTRAL_API_KEY"],
             _ => &[],
         };
 

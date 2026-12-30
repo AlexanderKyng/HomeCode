@@ -286,6 +286,14 @@ pub enum Part {
     },
 }
 
+/// Borrowed view used by token budgeting without depending on the LLM crate.
+#[derive(Debug, Clone, Copy)]
+pub struct ToolSpecView<'a> {
+    pub name: &'a str,
+    pub description: &'a str,
+    pub parameters: &'a Value,
+}
+
 impl Part {
     pub fn id(&self) -> &str {
         match self {

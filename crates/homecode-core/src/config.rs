@@ -79,6 +79,22 @@ pub struct ModelConfig {
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
     #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub context_window: Option<u64>,
+    #[serde(default)]
+    pub input_modalities: Option<Vec<String>>,
+    #[serde(default)]
+    pub picks_own_sampling: Option<bool>,
+    #[serde(default)]
+    pub replay_reasoning: Option<bool>,
+    #[serde(default)]
+    pub compaction_prompt: Option<String>,
+    #[serde(default)]
+    pub image_cost_tokens: Option<u32>,
+    #[serde(default)]
+    pub max_images: Option<u32>,
+    #[serde(default)]
     pub options: BTreeMap<String, Value>,
 }
 
@@ -104,6 +120,8 @@ pub struct ProviderConfig {
     pub llama_server: Option<LlamaServerConfig>,
     #[serde(default)]
     pub models: BTreeMap<String, ModelConfig>,
+    #[serde(default)]
+    pub context_window: Option<u64>,
     #[serde(default)]
     pub options: BTreeMap<String, Value>,
 }
@@ -175,6 +193,148 @@ pub struct CompanionConfig {
     pub env: std::collections::BTreeMap<String, String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct OutputLimitRecoveryConfig {
+    pub enabled: bool,
+    pub max_retries: u32,
+}
+
+impl Default for OutputLimitRecoveryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_retries: 6,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct TextToolCallRecoveryConfig {
+    pub enabled: bool,
+    pub max_retries: u32,
+}
+
+impl Default for TextToolCallRecoveryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_retries: 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct RecoveryConfig {
+    pub output_limit: OutputLimitRecoveryConfig,
+    pub text_tool_call: TextToolCallRecoveryConfig,
+    /// Stop the turn after this many identical failing tool calls in a row.
+    /// `None` keeps only the interactive doom-loop permission prompt.
+    pub max_identical_tool_failures: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct CompactionConfig {
+    pub enabled: bool,
+    /// Explicit threshold in tokens. `None` uses the window-derived bounds.
+    pub threshold: Option<u64>,
+    /// Model used to write summaries; `None` uses `small_model` then the active model.
+    pub model: Option<String>,
+    /// Explicit compaction instruction; overrides the summarizer-model bundle.
+    pub prompt: Option<String>,
+    /// Characters per token for the conservative fallback estimator.
+    pub chars_per_token: u32,
+    pub max_summary_attempts: u32,
+    pub preserve_recent_messages: usize,
+}
+
+impl Default for CompactionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            threshold: None,
+            model: None,
+            prompt: None,
+            chars_per_token: 4,
+            max_summary_attempts: 2,
+            preserve_recent_messages: 4,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct LargeOutputConfig {
+    pub enabled: bool,
+    pub max_output_tokens: u32,
+    pub model_visible_output_tokens: u32,
+    pub hard_inline_tokens: u32,
+    pub max_saved_bytes: u64,
+    pub prune_old_outputs: bool,
+    pub prune_visible_tokens: u32,
+}
+
+impl Default for LargeOutputConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_output_tokens: 4_000,
+            model_visible_output_tokens: 2_000,
+            hard_inline_tokens: 25_000,
+            max_saved_bytes: 50 * 1024 * 1024,
+            prune_old_outputs: true,
+            prune_visible_tokens: 500,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SubagentConfig {
+    pub enabled: bool,
+    pub max_depth: u32,
+    pub max_concurrent: u32,
+    pub children_wake_parent: bool,
+    pub wait_timeout_ms: u64,
+    pub max_wait_timeout_ms: u64,
+}
+
+impl Default for SubagentConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_depth: 2,
+            max_concurrent: 8,
+            children_wake_parent: true,
+            wait_timeout_ms: 60_000,
+            max_wait_timeout_ms: 300_000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct VisionConfig {
+    /// Only inject visual-verification guidance when the resolved model profile
+    /// and protocol both support image input.
+    pub enabled: bool,
+    pub max_images_per_request: Option<u32>,
+    pub max_image_bytes: u64,
+}
+
+impl Default for VisionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_images_per_request: None,
+            max_image_bytes: 10 * 1024 * 1024,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct Config {
     #[serde(default)]
@@ -207,6 +367,22 @@ pub struct Config {
     pub command: BTreeMap<String, Value>,
     #[serde(default)]
     pub skills: Option<Value>,
+    #[serde(default)]
+    pub model_aliases: BTreeMap<String, String>,
+    #[serde(default)]
+    pub model_profiles: BTreeMap<String, crate::model_profile::ModelProfileOverride>,
+    #[serde(default)]
+    pub model_system_prompts: BTreeMap<String, String>,
+    #[serde(default)]
+    pub recovery: RecoveryConfig,
+    #[serde(default)]
+    pub compaction: CompactionConfig,
+    #[serde(default)]
+    pub large_output: LargeOutputConfig,
+    #[serde(default)]
+    pub subagents: SubagentConfig,
+    #[serde(default)]
+    pub vision: VisionConfig,
 }
 
 impl Config {

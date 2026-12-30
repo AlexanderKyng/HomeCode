@@ -43,6 +43,44 @@ pub trait TaskRunner: Send + Sync {
         prompt: &str,
         task_id: Option<&str>,
     ) -> Result<String, String>;
+
+    async fn list_agent_configs(&self) -> Result<Value, String> {
+        Err("Subagent operations are not available in this context".into())
+    }
+
+    async fn list_agents(&self, _parent_session_id: &str) -> Result<Value, String> {
+        Err("Subagent operations are not available in this context".into())
+    }
+
+    async fn spawn_agent(&self, _parent_session_id: &str, _args: Value) -> Result<Value, String> {
+        Err("Subagent operations are not available in this context".into())
+    }
+
+    async fn send_agent_message(
+        &self,
+        _sender_session_id: &str,
+        _agent_path: &str,
+        _message: &str,
+    ) -> Result<Value, String> {
+        Err("Subagent operations are not available in this context".into())
+    }
+
+    async fn interrupt_agent(
+        &self,
+        _parent_session_id: &str,
+        _agent_path: &str,
+        _reason: Option<&str>,
+    ) -> Result<Value, String> {
+        Err("Subagent operations are not available in this context".into())
+    }
+
+    async fn wait_for_agents(
+        &self,
+        _parent_session_id: &str,
+        _timeout_ms: Option<u64>,
+    ) -> Result<Value, String> {
+        Err("Subagent operations are not available in this context".into())
+    }
 }
 
 type PendingQuestions = Arc<Mutex<HashMap<String, (String, oneshot::Sender<Value>)>>>;

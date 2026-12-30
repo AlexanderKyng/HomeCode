@@ -372,9 +372,14 @@ fn build_body(req: &LlmRequest) -> Map<String, Value> {
         body.insert("max_output_tokens".into(), json!(max_tok));
     }
     if let Some(effort) = &req.reasoning_effort {
+        let wire = if effort == "off" {
+            "none"
+        } else {
+            effort.as_str()
+        };
         body.insert(
             "reasoning".into(),
-            json!({ "effort": effort, "summary": "auto" }),
+            json!({ "effort": wire, "summary": "auto" }),
         );
     }
     if let Some(cache_key) = &req.prompt_cache_key {

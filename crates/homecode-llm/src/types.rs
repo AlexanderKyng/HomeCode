@@ -50,6 +50,14 @@ pub struct ProviderEndpoint {
     pub headers: BTreeMap<String, String>,
     pub llama_server: Option<LlamaServerConfig>,
     pub use_websocket: bool,
+    /// Replay earlier reasoning input on subsequent turns when the model accepts it.
+    pub replay_reasoning: bool,
+    /// Mistral chat accepts reasoning as structured `thinking` content chunks.
+    pub structured_reasoning_replay: bool,
+    /// The resolved model picks its own sampling; omit temperature/top_p.
+    pub picks_own_sampling: bool,
+    pub supports_images: bool,
+    pub max_images: Option<u32>,
 }
 
 #[derive(Debug, Clone)]

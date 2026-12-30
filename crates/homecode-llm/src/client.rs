@@ -52,12 +52,14 @@ impl LlmClient {
         model_id: &str,
     ) -> Result<ProviderEndpoint, LlmError> {
         let pcfg = cfg.provider.get(provider_id);
-        let mcfg = pcfg.and_then(|p| p.models.get(model_id));
+        let mcfg = homecode_core::model_profile::find_model_config(cfg, provider_id, model_id);
 
         let default_protocol = match provider_id {
             "openai" => ProtocolKind::OpenaiResponses,
             "anthropic" => ProtocolKind::AnthropicMessages,
             "google" => ProtocolKind::GoogleGemini,
+            "mistral" => ProtocolKind::LocalOpenaiChat,
+            "ollama" => ProtocolKind::LocalOpenaiChat,
             _ => ProtocolKind::OpenaiResponses,
         };
         let protocol = pcfg
@@ -69,6 +71,7 @@ impl LlmClient {
             "anthropic" => "https://api.anthropic.com/v1",
             "google" => "https://generativelanguage.googleapis.com/v1beta",
             "openrouter" => "https://openrouter.ai/api/v1",
+            "mistral" => "https://api.mistral.ai/v1",
             "ollama" => "http://127.0.0.1:11434/v1",
             _ => "http://127.0.0.1:8080/v1",
         };
@@ -95,18 +98,22 @@ impl LlmClient {
             }
         }
 
+        // llama-server extras (`id_slot`, `cache_prompt`) are opt-in: only an
+        // explicit provider configuration or the `llama` provider enables them.
+        // A generic localhost proxy (including one in front of Mistral) must
+        // not receive llama-server-only fields.
         let llama_server = pcfg.and_then(|p| p.llama_server.clone()).or_else(|| {
-            if matches!(protocol, ProtocolKind::LocalOpenaiChat)
-                && !base_url.contains(":11434")
-                && (provider_id.contains("llama")
-                    || base_url.contains("127.0.0.1")
-                    || base_url.contains("localhost"))
-            {
+            if provider_id == "llama" && matches!(protocol, ProtocolKind::LocalOpenaiChat) {
                 Some(Default::default())
             } else {
                 None
             }
         });
+
+        let profile =
+            homecode_core::model_profile::resolve_model_profile(cfg, provider_id, model_id);
+        let structured_reasoning_replay = matches!(protocol, ProtocolKind::LocalOpenaiChat)
+            && (provider_id == "mistral" || profile.is_mistral_5);
 
         Ok(ProviderEndpoint {
             provider_id: provider_id.to_string(),
@@ -118,6 +125,11 @@ impl LlmClient {
             headers,
             llama_server,
             use_websocket: false,
+            replay_reasoning: profile.replay_reasoning,
+            structured_reasoning_replay,
+            picks_own_sampling: profile.picks_own_sampling,
+            supports_images: profile.supports_images(),
+            max_images: profile.max_images.or(Some(8)),
         })
     }
 

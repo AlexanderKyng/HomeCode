@@ -1,3 +1,4 @@
+pub mod agents;
 pub mod apply_patch;
 pub mod bash;
 pub mod edit;

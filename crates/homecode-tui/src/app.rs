@@ -240,7 +240,7 @@ async fn event_loop(
 
                 let input_box = Paragraph::new(input.as_str())
                     .block(Block::default().borders(Borders::ALL).title(
-                        " Prompt (Enter=send, /new, /agent, /model, /quit, Ctrl+C=cancel) ",
+                        " Prompt (Enter=send, /new, /agent, /model provider/model@max, /quit, Ctrl+C=cancel) ",
                     ))
                     .wrap(Wrap { trim: false });
                 f.render_widget(input_box, chunks[2]);

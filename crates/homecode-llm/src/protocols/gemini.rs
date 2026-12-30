@@ -410,7 +410,11 @@ mod tests {
             lower_contents(&[tool_message("bash", None)]),
             lower_contents(&[tool_message("bash", Some(""))]),
         ] {
-            assert!(function_call_part(&contents).get(THOUGHT_SIGNATURE_FIELD).is_none());
+            assert!(
+                function_call_part(&contents)
+                    .get(THOUGHT_SIGNATURE_FIELD)
+                    .is_none()
+            );
         }
     }
 }

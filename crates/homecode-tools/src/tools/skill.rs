@@ -19,7 +19,7 @@ impl Tool for SkillTool {
     }
 
     fn description(&self) -> String {
-        "Load a specialized skill's full instructions and bundled file list by name.".to_string()
+        "Load a specialized skill's full instructions and bundled file list by name. Call it only with a name listed in the available skills catalog. If a request matches a skill description, load that skill before using related tools.".to_string()
     }
 
     fn parameters_schema(&self) -> Value {

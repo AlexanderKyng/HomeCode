@@ -348,15 +348,24 @@ impl AgentRegistry {
     }
 }
 
+/// Parse `provider/model` with an optional `@variant` reasoning effort
+/// (for example `mistral/mistral-5-nano@max`).
 pub fn parse_model_ref(raw: &str) -> Option<ModelRef> {
-    let (provider, model) = raw.split_once('/')?;
+    let raw = raw.trim();
+    let (base, variant) = match raw.rsplit_once('@') {
+        Some((base, variant)) if !variant.is_empty() && !base.ends_with('/') => {
+            (base, Some(variant.to_string()))
+        }
+        _ => (raw, None),
+    };
+    let (provider, model) = base.split_once('/')?;
     if provider.is_empty() || model.is_empty() {
         return None;
     }
     Some(ModelRef {
         provider_id: provider.to_string(),
         model_id: model.to_string(),
-        variant: None,
+        variant,
     })
 }
 
@@ -441,4 +450,19 @@ fn parse_markdown_agent(
         code_mode_exclude: Vec::new(),
         options: BTreeMap::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_model_ref_with_reasoning_variant() {
+        let m = parse_model_ref("mistral/mistral-5-nano@max").unwrap();
+        assert_eq!(m.provider_id, "mistral");
+        assert_eq!(m.model_id, "mistral-5-nano");
+        assert_eq!(m.variant.as_deref(), Some("max"));
+        let plain = parse_model_ref("llama/glimmer").unwrap();
+        assert!(plain.variant.is_none());
+    }
 }

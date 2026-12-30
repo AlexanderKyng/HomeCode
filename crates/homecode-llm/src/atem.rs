@@ -32,7 +32,7 @@ pub fn is_atem_model(provider_id: &str, model_id: &str, configured: &ToolFormat)
     }
 }
 
-pub fn render_system_prompt(tools: &[ToolSpec]) -> String {
+pub fn render_system_prompt(tools: &[ToolSpec], reasoning_effort: Option<&str>) -> String {
     let mut sorted: Vec<&ToolSpec> = tools.iter().collect();
     sorted.sort_by(|a, b| a.name.cmp(&b.name));
 
@@ -66,8 +66,9 @@ pub fn render_system_prompt(tools: &[ToolSpec]) -> String {
     }
     recipients.push("\"user\"".to_string());
 
+    let strength = reasoning_effort.unwrap_or("high");
     format!(
-        "Reasoning strength: high.\n\nIn this environment you have access to a set of tools you can use to answer the user's question.\n\nYou can invoke a function by writing a \"<atem:function_calls>\" block:\n<atem:function_calls>\n<atem:invoke name=\"$FUNCTION_NAME\">\n<atem:parameter name=\"$PARAMETER_NAME\">$PARAMETER_VALUE</atem:parameter>\n</atem:invoke>\n</atem:function_calls>\n\nString and scalar parameters are written as-is; lists and objects use JSON. Here are the functions available in JSONSchema format:\n// Tool metadata\n{metadata}\n// Function schemas\n{schemas}\n\n# Valid recipients: {}.",
+        "Reasoning strength: {strength}.\n\nIn this environment you have access to a set of tools you can use to answer the user's question.\n\nYou can invoke a function by writing a \"<atem:function_calls>\" block:\n<atem:function_calls>\n<atem:invoke name=\"$FUNCTION_NAME\">\n<atem:parameter name=\"$PARAMETER_NAME\">$PARAMETER_VALUE</atem:parameter>\n</atem:invoke>\n</atem:function_calls>\n\nString and scalar parameters are written as-is; lists and objects use JSON. Here are the functions available in JSONSchema format:\n// Tool metadata\n{metadata}\n// Function schemas\n{schemas}\n\n# Valid recipients: {}.",
         recipients.join(", ")
     )
 }

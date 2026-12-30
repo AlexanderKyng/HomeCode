@@ -106,6 +106,16 @@ impl Tool for ReadTool {
             let bytes = tokio::fs::read(&target)
                 .await
                 .map_err(|e| format!("Failed to read media '{}': {e}", target.display()))?;
+            if mime.starts_with("image/") {
+                let max_bytes = ctx.config.vision.max_image_bytes.max(1) as usize;
+                if bytes.len() > max_bytes {
+                    return Err(format!(
+                        "Image '{}' is too large ({} bytes; limit {max_bytes}). Resize or compress it before reading, or raise vision.max_image_bytes.",
+                        target.display(),
+                        bytes.len()
+                    ));
+                }
+            }
             let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
             let url = format!("data:{mime};base64,{b64}");
             let name = target.file_name().map(|s| s.to_string_lossy().to_string());
@@ -391,7 +401,6 @@ fn detect_media_mime(path: &Path) -> Option<&'static str> {
         "jpg" | "jpeg" => Some("image/jpeg"),
         "gif" => Some("image/gif"),
         "webp" => Some("image/webp"),
-        "svg" => Some("image/svg+xml"),
         "pdf" => Some("application/pdf"),
         _ => None,
     }

@@ -16,7 +16,13 @@ use tokio::process::Command;
 use crate::tool::{Tool, ToolContext, ToolOutput};
 use crate::truncate::{DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncate_output};
 
-const DEFAULT_TIMEOUT_MS: u64 = 120_000;
+fn default_timeout_ms() -> u64 {
+    std::env::var("HOMECODE_BASH_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(300_000)
+}
 
 #[derive(Debug, Deserialize)]
 struct BashArgs {
@@ -39,7 +45,7 @@ impl Tool for BashTool {
     }
 
     fn description(&self) -> String {
-        "Execute a shell command in the workspace. Linux commands run in a filesystem, process, network, and syscall sandbox. Set background=true for long-running work that should continue after this tool returns.".to_string()
+        "Execute a shell command in the workspace. Linux commands run in a filesystem, process, network, and syscall sandbox. Prefer absolute paths: shell state (working directory, environment variables, functions) does not persist between calls. Prefer dedicated tools over shell utilities; use bash only when a dedicated tool cannot do the task. Set background=true for long-running work that should continue after this tool returns. Commands run under a permission model (allow/deny/ask); a denied command means the user declined it — adjust your approach, don't retry it verbatim.".to_string()
     }
 
     fn parameters_schema(&self) -> Value {
@@ -47,7 +53,7 @@ impl Tool for BashTool {
             "type": "object",
             "properties": {
                 "command": { "type": "string", "description": "Shell command to execute" },
-                "timeout": { "type": "integer", "minimum": 1, "description": "Optional foreground timeout in milliseconds (default: 120000)" },
+                "timeout": { "type": "integer", "minimum": 1, "description": "Optional foreground timeout in milliseconds (default: 300000, configurable with HOMECODE_BASH_TIMEOUT_MS)" },
                 "workdir": { "type": "string", "description": "Optional working directory (defaults to workspace)" },
                 "description": { "type": "string", "description": "Short description of what the command does" },
                 "background": { "type": "boolean", "description": "Run independently and resume the agent automatically when complete" }
@@ -141,7 +147,7 @@ impl Tool for BashTool {
             None
         };
 
-        let timeout_ms = params.timeout.unwrap_or(DEFAULT_TIMEOUT_MS);
+        let timeout_ms = params.timeout.unwrap_or_else(default_timeout_ms);
         #[cfg(target_os = "linux")]
         let mut cmd = {
             let helper = crate::sandbox::helper_path()?;
@@ -318,32 +324,40 @@ impl Tool for BashTool {
             combined.push_str(&format!("[Command timed out after {timeout_ms}ms]"));
         }
 
-        let overflow_dir = ctx.paths.data.join("tool-output");
-        let trunc = truncate_output(
-            &combined,
-            &overflow_dir,
-            DEFAULT_MAX_LINES,
-            DEFAULT_MAX_BYTES,
-        );
-
+        // When the engine-level large-output policy is enabled, keep the full
+        // text here so the engine can apply its token threshold and session
+        // isolation once; otherwise apply the tool-level line/byte cap.
         let mut metadata = BTreeMap::new();
         metadata.insert("exit".into(), json!(exit_code));
         metadata.insert("timedOut".into(), json!(timed_out));
-        metadata.insert("truncated".into(), json!(trunc.truncated));
-        if let Some(p) = trunc.output_path {
-            metadata.insert("outputPath".into(), json!(p));
-        }
+        let display_content = if ctx.config.large_output.enabled {
+            metadata.insert("truncated".into(), json!(false));
+            combined
+        } else {
+            let overflow_dir = ctx.paths.data.join("tool-output");
+            let trunc = truncate_output(
+                &combined,
+                &overflow_dir,
+                DEFAULT_MAX_LINES,
+                DEFAULT_MAX_BYTES,
+            );
+            metadata.insert("truncated".into(), json!(trunc.truncated));
+            if let Some(p) = trunc.output_path {
+                metadata.insert("outputPath".into(), json!(p));
+            }
+            trunc.content
+        };
 
         let final_output = match exit_code {
             Some(0) => {
-                if trunc.content.is_empty() {
+                if display_content.is_empty() {
                     "(command completed with exit code 0 and no output)".to_string()
                 } else {
-                    trunc.content
+                    display_content
                 }
             }
-            Some(code) => format!("{}\n\nExit code: {code}", trunc.content),
-            None => trunc.content,
+            Some(code) => format!("{display_content}\n\nExit code: {code}"),
+            None => display_content,
         };
 
         Ok(ToolOutput {

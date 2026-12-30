@@ -20,7 +20,7 @@ impl Tool for TodoWriteTool {
     }
 
     fn description(&self) -> String {
-        "Create or update the structured TODO checklist for the current session.".to_string()
+        "Track tasks for the current session. Use for multi-step work, such as a task with three or more distinct steps. Write the list as soon as the steps are known, then keep it current as work progresses: keep exactly one item in_progress, and after each step finishes, mark it completed and the next one in_progress — never save updates for the end. `todos` replaces the full list — include every item you want to keep.".to_string()
     }
 
     fn parameters_schema(&self) -> Value {

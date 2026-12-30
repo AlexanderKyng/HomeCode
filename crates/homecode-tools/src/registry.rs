@@ -6,6 +6,10 @@ use homecode_core::config::ProtocolKind;
 use crate::companion::Companions;
 use crate::tool::Tool;
 use crate::tools::{
+    agents::{
+        AgentsInterruptTool, AgentsListConfigsTool, AgentsListTool, AgentsSendMessageTool,
+        AgentsSpawnTool, WaitTool,
+    },
     apply_patch::ApplyPatchTool,
     bash::BashTool,
     edit::EditTool,
@@ -42,6 +46,12 @@ impl ToolRegistry {
             Arc::new(WriteTool),
             Arc::new(ApplyPatchTool),
             Arc::new(TaskTool),
+            Arc::new(AgentsListConfigsTool),
+            Arc::new(AgentsListTool),
+            Arc::new(AgentsSpawnTool),
+            Arc::new(AgentsSendMessageTool),
+            Arc::new(AgentsInterruptTool),
+            Arc::new(WaitTool),
             Arc::new(GitHubTool::default()),
             Arc::new(TodoWriteTool),
             Arc::new(WebSearchTool::default()),

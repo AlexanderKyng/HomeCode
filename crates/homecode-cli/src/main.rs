@@ -65,9 +65,12 @@ enum Commands {
     Run {
         /// Prompt message (or read from stdin)
         message: Vec<String>,
-        /// Model in provider/model format (e.g. llama/glimmer, openai/gpt-5)
+        /// Model in provider/model[@variant] format (e.g. llama/glimmer, mistral/mistral-5-nano@max)
         #[arg(short, long)]
         model: Option<String>,
+        /// Reasoning effort/variant override (e.g. low, high, max)
+        #[arg(long)]
+        variant: Option<String>,
         /// Agent name (e.g. build, plan)
         #[arg(short, long)]
         agent: Option<String>,
@@ -174,6 +177,7 @@ async fn async_main(cli: Cli, workspace: PathBuf) -> anyhow::Result<()> {
         Some(Commands::Run {
             message,
             model,
+            variant,
             agent,
             session,
             json,
@@ -197,6 +201,7 @@ async fn async_main(cli: Cli, workspace: PathBuf) -> anyhow::Result<()> {
                 engine,
                 &prompt_text,
                 model.as_deref(),
+                variant.as_deref(),
                 agent.as_deref(),
                 session,
                 json,
@@ -288,7 +293,14 @@ async fn async_main(cli: Cli, workspace: PathBuf) -> anyhow::Result<()> {
                     println!("Removed credentials for '{provider}'");
                 }
                 AuthAction::Status => {
-                    for p in ["llama", "openai", "openrouter", "anthropic", "google"] {
+                    for p in [
+                        "llama",
+                        "openai",
+                        "openrouter",
+                        "anthropic",
+                        "google",
+                        "mistral",
+                    ] {
                         let has = store.api_key_for(p).is_some() || p == "llama";
                         println!("  - {p}: {}", if has { "configured" } else { "missing" });
                     }
@@ -304,11 +316,17 @@ async fn run_headless(
     engine: Arc<SessionEngine>,
     prompt_text: &str,
     model_str: Option<&str>,
+    variant: Option<&str>,
     agent_str: Option<&str>,
     session_id: Option<String>,
     json_mode: bool,
 ) -> anyhow::Result<()> {
-    let model_ref = model_str.and_then(parse_model_ref);
+    let mut model_ref = model_str.and_then(parse_model_ref);
+    if let (Some(m), Some(v)) = (model_ref.as_mut(), variant)
+        && !v.trim().is_empty()
+    {
+        m.variant = Some(v.trim().to_string());
+    }
     let sid = match session_id {
         Some(existing) => existing,
         None => {
