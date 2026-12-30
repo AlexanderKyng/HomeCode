@@ -19,9 +19,15 @@
     }
   ],
   "icons": [
+    "assets/homecode-16.png",
+    "assets/homecode-24.png",
+    "assets/homecode-32.png",
+    "assets/homecode-48.png",
+    "assets/homecode-64.png",
+    "assets/homecode-128.png",
+    "assets/homecode-256.png",
     "assets/homecode-512.png",
-    "assets/homecode.ico",
-    "assets/homecode.svg"
+    "assets/homecode.ico"
   ],
   "resources": [],
   "formats": ["deb", "appimage", "dmg", "nsis", "wix"],
@@ -32,8 +38,14 @@
     "files": {
       "/usr/bin/homecode-sandbox-helper": "target/release/homecode-sandbox-helper",
       "/usr/share/applications/homecode.desktop": "packaging/linux/homecode.desktop",
-      "/usr/share/icons/hicolor/512x512/apps/homecode.png": "assets/homecode-512.png",
-      "/usr/share/icons/hicolor/scalable/apps/homecode.svg": "assets/homecode.svg"
+      "/usr/share/icons/hicolor/16x16/apps/homecode.png": "assets/homecode-16.png",
+      "/usr/share/icons/hicolor/24x24/apps/homecode.png": "assets/homecode-24.png",
+      "/usr/share/icons/hicolor/32x32/apps/homecode.png": "assets/homecode-32.png",
+      "/usr/share/icons/hicolor/48x48/apps/homecode.png": "assets/homecode-48.png",
+      "/usr/share/icons/hicolor/64x64/apps/homecode.png": "assets/homecode-64.png",
+      "/usr/share/icons/hicolor/128x128/apps/homecode.png": "assets/homecode-128.png",
+      "/usr/share/icons/hicolor/256x256/apps/homecode.png": "assets/homecode-256.png",
+      "/usr/share/icons/hicolor/512x512/apps/homecode.png": "assets/homecode-512.png"
     }
   },
   "nsis": {

@@ -26,15 +26,18 @@ trap 'rm -rf "$STAGE"' EXIT
 install -d "$STAGE/DEBIAN"
 install -d "$STAGE/usr/bin"
 install -d "$STAGE/usr/share/applications"
-install -d "$STAGE/usr/share/icons/hicolor/512x512/apps"
-install -d "$STAGE/usr/share/icons/hicolor/scalable/apps"
+for size in 16 24 32 48 64 128 256 512; do
+    install -d "$STAGE/usr/share/icons/hicolor/${size}x${size}/apps"
+done
 install -d "$STAGE/usr/share/doc/homecode"
 
 install -m 0755 "$ROOT_DIR/target/release/homecode" "$STAGE/usr/bin/homecode"
 install -m 0755 "$ROOT_DIR/target/release/homecode-sandbox-helper" "$STAGE/usr/bin/homecode-sandbox-helper"
 install -m 0644 "$ROOT_DIR/packaging/linux/homecode.desktop" "$STAGE/usr/share/applications/homecode.desktop"
-install -m 0644 "$ROOT_DIR/assets/homecode-512.png" "$STAGE/usr/share/icons/hicolor/512x512/apps/homecode.png"
-install -m 0644 "$ROOT_DIR/assets/homecode.svg" "$STAGE/usr/share/icons/hicolor/scalable/apps/homecode.svg"
+for size in 16 24 32 48 64 128 256 512; do
+    install -m 0644 "$ROOT_DIR/assets/homecode-${size}.png" \
+        "$STAGE/usr/share/icons/hicolor/${size}x${size}/apps/homecode.png"
+done
 install -m 0644 "$ROOT_DIR/assets/Montserrat-OFL.txt" "$STAGE/usr/share/doc/homecode/Montserrat-OFL.txt"
 install -m 0644 "$ROOT_DIR/assets/GoogleSansFlex-OFL.txt" "$STAGE/usr/share/doc/homecode/GoogleSansFlex-OFL.txt"
 

@@ -44,6 +44,12 @@ assets = [
     ["target/release/homecode", "usr/bin/", "755"],
     ["target/release/homecode-sandbox-helper", "usr/bin/", "755"],
     ["packaging/linux/homecode.desktop", "usr/share/applications/", "644"],
+    ["assets/homecode-16.png", "usr/share/icons/hicolor/16x16/apps/homecode.png", "644"],
+    ["assets/homecode-24.png", "usr/share/icons/hicolor/24x24/apps/homecode.png", "644"],
+    ["assets/homecode-32.png", "usr/share/icons/hicolor/32x32/apps/homecode.png", "644"],
+    ["assets/homecode-48.png", "usr/share/icons/hicolor/48x48/apps/homecode.png", "644"],
+    ["assets/homecode-64.png", "usr/share/icons/hicolor/64x64/apps/homecode.png", "644"],
+    ["assets/homecode-128.png", "usr/share/icons/hicolor/128x128/apps/homecode.png", "644"],
+    ["assets/homecode-256.png", "usr/share/icons/hicolor/256x256/apps/homecode.png", "644"],
     ["assets/homecode-512.png", "usr/share/icons/hicolor/512x512/apps/homecode.png", "644"],
-    ["assets/homecode.svg", "usr/share/icons/hicolor/scalable/apps/homecode.svg", "644"],
 ]
