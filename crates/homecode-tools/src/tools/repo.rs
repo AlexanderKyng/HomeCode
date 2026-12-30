@@ -60,6 +60,7 @@ impl Tool for RepoCloneTool {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
         let params: RepoCloneArgs = serde_json::from_value(args)
             .map_err(|e| format!("Invalid repo_clone parameters: {e}"))?;
+        homecode_core::privacy::check_network_tool(&ctx.config.privacy, "repo_clone")?;
 
         let url = if params.repository.contains("://") || params.repository.starts_with("git@") {
             params.repository.clone()

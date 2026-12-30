@@ -11,6 +11,7 @@ pub mod large_output;
 pub mod model_profile;
 pub mod paths;
 pub mod permission;
+pub mod privacy;
 pub mod prompts;
 pub mod recovery;
 pub mod skill;

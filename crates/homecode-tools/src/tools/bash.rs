@@ -156,6 +156,7 @@ impl Tool for BashTool {
                 &ctx.worktree,
                 &cwd,
                 &params.command,
+                &ctx.config.sandbox,
             ));
             command
         };

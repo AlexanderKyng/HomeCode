@@ -131,8 +131,8 @@ fn inspect_conn(conn: &Connection) -> Result<MigrationReport, StorageError> {
         let broken_parents: usize = conn.query_row(
             "SELECT COUNT(*) FROM session WHERE parent_id IS NOT NULL AND parent_id NOT IN (SELECT id FROM session)",
             [],
-            |r| r.get(0),
-        )?;
+            |r| r.get::<_, i64>(0),
+        )? as usize;
         if broken_parents > 0 {
             warnings.push(format!(
                 "{broken_parents} session(s) reference missing parent_id"
@@ -156,8 +156,8 @@ fn inspect_conn(conn: &Connection) -> Result<MigrationReport, StorageError> {
         let orphaned_msgs: usize = conn.query_row(
             "SELECT COUNT(*) FROM message WHERE session_id NOT IN (SELECT id FROM session)",
             [],
-            |r| r.get(0),
-        )?;
+            |r| r.get::<_, i64>(0),
+        )? as usize;
         if orphaned_msgs > 0 {
             warnings.push(format!(
                 "{orphaned_msgs} orphaned message(s) without session"
@@ -184,8 +184,8 @@ fn inspect_conn(conn: &Connection) -> Result<MigrationReport, StorageError> {
         let orphaned_parts: usize = conn.query_row(
             "SELECT COUNT(*) FROM part WHERE message_id NOT IN (SELECT id FROM message)",
             [],
-            |r| r.get(0),
-        )?;
+            |r| r.get::<_, i64>(0),
+        )? as usize;
         if orphaned_parts > 0 {
             warnings.push(format!("{orphaned_parts} orphaned part(s) without message"));
         }
@@ -213,8 +213,9 @@ fn inspect_conn(conn: &Connection) -> Result<MigrationReport, StorageError> {
     if session_messages_count > 0 {
         let mut sm_stmt =
             conn.prepare("SELECT type, COUNT(*) FROM session_message GROUP BY type")?;
-        let sm_rows =
-            sm_stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, usize>(1)?)))?;
+        let sm_rows = sm_stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize))
+        })?;
         for r in sm_rows {
             let (kind, cnt) = r?;
             session_message_types.insert(kind, cnt);
@@ -244,10 +245,10 @@ fn count_table_rows(conn: &Connection, table: &str) -> Result<usize, StorageErro
     if !table_exists(conn, table)? {
         return Ok(0);
     }
-    let cnt: usize = conn.query_row(&format!("SELECT COUNT(*) FROM \"{table}\""), [], |r| {
+    let cnt: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM \"{table}\""), [], |r| {
         r.get(0)
     })?;
-    Ok(cnt)
+    Ok(cnt as usize)
 }
 
 fn needs_workspace_normalization(conn: &Connection) -> Result<bool, StorageError> {

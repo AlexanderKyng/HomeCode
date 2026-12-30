@@ -79,6 +79,8 @@ impl LlmClient {
             .and_then(|p| p.resolved_base_url())
             .unwrap_or(default_base_url)
             .to_string();
+        homecode_core::privacy::check_provider_url(&cfg.privacy, provider_id, &base_url)
+            .map_err(LlmError::Config)?;
 
         let api_key = pcfg
             .and_then(|p| p.resolved_api_key())
@@ -161,5 +163,52 @@ impl LlmClient {
         });
 
         rx
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use homecode_core::config::{PrivacyConfig, ProviderConfig};
+
+    fn config_with_base(provider: &str, base_url: &str, allow_remote: bool) -> Config {
+        let mut cfg = Config {
+            privacy: PrivacyConfig {
+                allow_remote_providers: allow_remote,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        cfg.provider.insert(
+            provider.to_string(),
+            ProviderConfig {
+                base_url: Some(base_url.to_string()),
+                ..Default::default()
+            },
+        );
+        cfg
+    }
+
+    #[test]
+    fn provider_policy_blocks_remote_endpoints_by_default() {
+        let auth = AuthStore::default();
+        let cfg = config_with_base("openai", "https://api.openai.com/v1", false);
+        let err = LlmClient::resolve_endpoint(&cfg, &auth, "openai", "gpt-5")
+            .expect_err("remote endpoint must be rejected under local-first default");
+        assert!(err.to_string().contains("allow_remote_providers"));
+    }
+
+    #[test]
+    fn provider_policy_allows_loopback_and_explicit_remote_opt_in() {
+        let auth = AuthStore::default();
+        let local = config_with_base("local", "http://127.0.0.1:8080/v1", false);
+        let endpoint = LlmClient::resolve_endpoint(&local, &auth, "local", "model")
+            .expect("loopback endpoint should work");
+        assert_eq!(endpoint.base_url, "http://127.0.0.1:8080/v1");
+
+        let remote = config_with_base("openai", "https://api.openai.com/v1", true);
+        let endpoint = LlmClient::resolve_endpoint(&remote, &auth, "openai", "gpt-5")
+            .expect("explicit opt-in should allow remote endpoint");
+        assert_eq!(endpoint.base_url, "https://api.openai.com/v1");
     }
 }

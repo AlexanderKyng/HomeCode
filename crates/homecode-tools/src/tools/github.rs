@@ -55,9 +55,10 @@ impl Tool for GitHubTool {
         })
     }
 
-    async fn execute(&self, args: Value, _ctx: &ToolContext) -> Result<ToolOutput, String> {
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
         let params: GitHubArgs =
             serde_json::from_value(args).map_err(|e| format!("Invalid github parameters: {e}"))?;
+        homecode_core::privacy::check_network_tool(&ctx.config.privacy, "github")?;
 
         let base = format!(
             "https://api.github.com/repos/{}/{}",

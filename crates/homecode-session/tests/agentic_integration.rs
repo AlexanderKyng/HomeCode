@@ -735,7 +735,14 @@ async fn live_ollama_local_llm_agentic_smoke() {
         })
         .collect();
     println!("Live Ollama text: {combined}");
-    assert!(!combined.is_empty() || !reply.parts.is_empty());
+    // A non-empty reply is not a passing result: the model must actually read
+    // magic.txt and return the exact number. This prevents hallucinated values
+    // such as 42/123/5 from being accepted by the smoke test.
+    assert_eq!(
+        combined.trim(),
+        "7391",
+        "model did not return the exact MAGIC_NUMBER value from magic.txt; full reply: {reply:?}"
+    );
 }
 
 #[tokio::test]

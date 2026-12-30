@@ -161,11 +161,29 @@ impl SessionEngine {
             .map_err(|e| format!("Failed to load project permissions: {e}"))?;
         permissions.load_approved(saved_perms);
 
-        let companions =
-            Companions::detect(config.homemem.as_ref(), config.homegrep.as_ref(), &worktree);
+        let allow_external_integrations = config.privacy.allow_external_integrations;
+        let disabled_companion = homecode_core::config::CompanionConfig {
+            enabled: Some(false),
+            ..Default::default()
+        };
+        let companions = if allow_external_integrations {
+            Companions::detect(config.homemem.as_ref(), config.homegrep.as_ref(), &worktree)
+        } else {
+            Companions::detect(
+                Some(&disabled_companion),
+                Some(&disabled_companion),
+                &worktree,
+            )
+        };
         let mut registry = ToolRegistry::with_builtins(&companions, false);
-        for mcp_tool in mcp::connect_configured_mcp_tools(&config).await {
-            registry.register(mcp_tool);
+        if allow_external_integrations {
+            for mcp_tool in mcp::connect_configured_mcp_tools(&config).await {
+                registry.register(mcp_tool);
+            }
+        } else if !config.mcp.is_empty() {
+            tracing::warn!(
+                "MCP servers are configured but disabled: set privacy.allow_external_integrations=true in your global HomeCode config"
+            );
         }
 
         let agents = Arc::new(AgentRegistry::build(&config, &canon_dir, &config_dirs));

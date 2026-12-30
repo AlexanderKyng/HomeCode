@@ -44,10 +44,10 @@ mod linux {
     }
 
     pub fn run_helper() -> Result<i32, String> {
-        let (worktree, cwd, command) = parse_args(std::env::args_os().skip(1))?;
-        let worktree = fs::canonicalize(&worktree)
+        let options = parse_args(std::env::args_os().skip(1))?;
+        let worktree = fs::canonicalize(&options.worktree)
             .map_err(|error| format!("Cannot resolve sandbox workspace: {error}"))?;
-        let cwd = fs::canonicalize(&cwd)
+        let cwd = fs::canonicalize(&options.cwd)
             .map_err(|error| format!("Cannot resolve command working directory: {error}"))?;
         if !worktree.is_dir() || !cwd.starts_with(&worktree) {
             return Err("Sandbox working directory must be inside the selected workspace".into());
@@ -55,9 +55,19 @@ mod linux {
         if worktree == Path::new("/") {
             return Err("The filesystem root cannot be used as a sandbox workspace".into());
         }
+        for (name, value) in [
+            ("cpu-seconds", options.cpu_seconds),
+            ("memory-mb", options.memory_mb),
+            ("processes", options.processes),
+            ("file-size-mb", options.file_size_mb),
+        ] {
+            if value == 0 {
+                return Err(format!("Sandbox limit --{name} must be greater than zero"));
+            }
+        }
 
         let bwrap = find_bwrap()?;
-        check_bwrap_features(&bwrap)?;
+        check_bwrap_features(&bwrap, !options.workspace_write)?;
         let helper = std::env::current_exe()
             .map_err(|error| format!("Cannot locate sandbox helper executable: {error}"))?;
         let seccomp_file = seccomp_filter_file()?;
@@ -144,7 +154,18 @@ mod linux {
         for parent in missing_mount_dirs(&worktree) {
             args.extend(["--dir".into(), parent.display().to_string()]);
         }
-        push_bind(&mut args, "--bind", &worktree, &worktree);
+        if options.workspace_write {
+            push_bind(&mut args, "--bind", &worktree, &worktree);
+        } else {
+            // Ephemeral overlay: commands can build and test in place, but
+            // writes never reach the host repository.
+            args.extend([
+                "--overlay-src".into(),
+                worktree.display().to_string(),
+                "--tmp-overlay".into(),
+                worktree.display().to_string(),
+            ]);
+        }
 
         // Keep common Rust toolchains and dependency sources usable without exposing
         // Cargo credentials, global config, or the rest of the user's home directory.
@@ -234,7 +255,20 @@ mod linux {
                 "/homecode-rustup".into(),
             ]);
         }
-        args.extend(["--".into(), "/bin/bash".into(), "-c".into(), command]);
+        let script = format!(
+            "ulimit -c 0 2>/dev/null || true\n\
+             ulimit -t {cpu} 2>/dev/null || exit 125\n\
+             ulimit -v {memory_kb} 2>/dev/null || exit 125\n\
+             ulimit -u {processes} 2>/dev/null || exit 125\n\
+             ulimit -f {file_blocks} 2>/dev/null || exit 125\n\
+             {command}",
+            cpu = options.cpu_seconds,
+            memory_kb = options.memory_mb.saturating_mul(1024),
+            processes = options.processes,
+            file_blocks = options.file_size_mb.saturating_mul(1024),
+            command = options.command,
+        );
+        args.extend(["--".into(), "/bin/bash".into(), "-c".into(), script]);
 
         let status = Command::new(&bwrap)
             .args(args)
@@ -246,38 +280,70 @@ mod linux {
         Ok(status.code().unwrap_or(128))
     }
 
-    fn parse_args(
-        args: impl Iterator<Item = OsString>,
-    ) -> Result<(PathBuf, PathBuf, String), String> {
+    struct HelperOptions {
+        worktree: PathBuf,
+        cwd: PathBuf,
+        command: String,
+        workspace_write: bool,
+        cpu_seconds: u64,
+        memory_mb: u64,
+        processes: u64,
+        file_size_mb: u64,
+    }
+
+    fn parse_args(args: impl Iterator<Item = OsString>) -> Result<HelperOptions, String> {
         let mut args = args;
         let mut worktree = None;
         let mut cwd = None;
         let mut command = None;
+        let mut workspace_write = false;
+        let mut cpu_seconds = 300_u64;
+        let mut memory_mb = 4096_u64;
+        let mut processes = 1024_u64;
+        let mut file_size_mb = 512_u64;
         while let Some(key) = args.next() {
+            let key_str = key.to_string_lossy().to_string();
+            if key_str == "--workspace-write" {
+                workspace_write = true;
+                continue;
+            }
             let value = args
                 .next()
-                .ok_or_else(|| format!("Missing value for {}", key.to_string_lossy()))?;
-            match key.to_str() {
-                Some("--workspace") => worktree = Some(PathBuf::from(value)),
-                Some("--cwd") => cwd = Some(PathBuf::from(value)),
-                Some("--command") => command = Some(value),
-                _ => {
-                    return Err(format!(
-                        "Unknown sandbox helper argument: {}",
-                        key.to_string_lossy()
-                    ));
+                .ok_or_else(|| format!("Missing value for {key_str}"))?;
+            match key_str.as_str() {
+                "--workspace" => worktree = Some(PathBuf::from(value)),
+                "--cwd" => cwd = Some(PathBuf::from(value)),
+                "--command" => command = Some(value),
+                "--cpu-seconds" | "--memory-mb" | "--processes" | "--file-size-mb" => {
+                    let parsed = value
+                        .to_str()
+                        .and_then(|raw| raw.parse::<u64>().ok())
+                        .ok_or_else(|| format!("Invalid numeric value for {key_str}"))?;
+                    match key_str.as_str() {
+                        "--cpu-seconds" => cpu_seconds = parsed,
+                        "--memory-mb" => memory_mb = parsed,
+                        "--processes" => processes = parsed,
+                        "--file-size-mb" => file_size_mb = parsed,
+                        _ => unreachable!(),
+                    }
                 }
+                _ => return Err(format!("Unknown sandbox helper argument: {key_str}")),
             }
         }
         let command = command
             .ok_or_else(|| "Missing --command".to_string())?
             .into_string()
             .map_err(|value| format!("Command is not valid UTF-8: {}", value.to_string_lossy()))?;
-        Ok((
-            worktree.ok_or_else(|| "Missing --workspace".to_string())?,
-            cwd.ok_or_else(|| "Missing --cwd".to_string())?,
+        Ok(HelperOptions {
+            worktree: worktree.ok_or_else(|| "Missing --workspace".to_string())?,
+            cwd: cwd.ok_or_else(|| "Missing --cwd".to_string())?,
             command,
-        ))
+            workspace_write,
+            cpu_seconds,
+            memory_mb,
+            processes,
+            file_size_mb,
+        })
     }
 
     fn find_bwrap() -> Result<PathBuf, String> {
@@ -288,7 +354,7 @@ mod linux {
             .ok_or_else(|| "Bubblewrap is required for Linux Bash commands".to_string())
     }
 
-    fn check_bwrap_features(bwrap: &Path) -> Result<(), String> {
+    fn check_bwrap_features(bwrap: &Path, require_overlay: bool) -> Result<(), String> {
         let output = Command::new(bwrap)
             .arg("--help")
             .env_clear()
@@ -296,7 +362,7 @@ mod linux {
             .output()
             .map_err(|error| format!("Cannot inspect Bubblewrap: {error}"))?;
         let help = String::from_utf8_lossy(&output.stdout);
-        for feature in [
+        let mut required = vec![
             "--unshare-all",
             "--unshare-user",
             "--disable-userns",
@@ -305,7 +371,11 @@ mod linux {
             "--cap-drop",
             "--seccomp",
             "--clearenv",
-        ] {
+        ];
+        if require_overlay {
+            required.extend(["--overlay-src", "--tmp-overlay"]);
+        }
+        for feature in required {
             if !help.contains(feature) {
                 return Err(format!(
                     "Bubblewrap does not support required option {feature}"
@@ -482,15 +552,32 @@ mod linux {
         }
     }
 
-    pub fn workspace_args(worktree: &Path, cwd: &Path, command: &str) -> [OsString; 6] {
-        [
+    pub fn workspace_args(
+        worktree: &Path,
+        cwd: &Path,
+        command: &str,
+        config: &homecode_core::config::SandboxConfig,
+    ) -> Vec<OsString> {
+        let mut args: Vec<OsString> = vec![
             "--workspace".into(),
             worktree.as_os_str().to_owned(),
             "--cwd".into(),
             cwd.as_os_str().to_owned(),
             "--command".into(),
             OsString::from(command),
-        ]
+            "--cpu-seconds".into(),
+            OsString::from(config.cpu_seconds.to_string()),
+            "--memory-mb".into(),
+            OsString::from(config.memory_mb.to_string()),
+            "--processes".into(),
+            OsString::from(config.processes.to_string()),
+            "--file-size-mb".into(),
+            OsString::from(config.file_size_mb.to_string()),
+        ];
+        if config.workspace_write {
+            args.push("--workspace-write".into());
+        }
+        args
     }
 }
 
@@ -505,8 +592,13 @@ pub fn run_helper() -> i32 {
 }
 
 #[cfg(target_os = "linux")]
-pub fn helper_args(worktree: &Path, cwd: &Path, command: &str) -> [std::ffi::OsString; 6] {
-    linux::workspace_args(worktree, cwd, command)
+pub fn helper_args(
+    worktree: &Path,
+    cwd: &Path,
+    command: &str,
+    config: &homecode_core::config::SandboxConfig,
+) -> Vec<std::ffi::OsString> {
+    linux::workspace_args(worktree, cwd, command, config)
 }
 
 #[cfg(not(target_os = "linux"))]

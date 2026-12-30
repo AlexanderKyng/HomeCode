@@ -143,6 +143,7 @@ impl Tool for WebFetchTool {
         let params: WebFetchArgs = serde_json::from_value(args)
             .map_err(|e| format!("Invalid webfetch parameters: {e}"))?;
 
+        homecode_core::privacy::check_network_tool(&ctx.config.privacy, "webfetch")?;
         ctx.ask_permission(
             "webfetch",
             vec![params.url.clone()],
@@ -207,6 +208,7 @@ impl Tool for WebSearchTool {
         let params: WebSearchArgs = serde_json::from_value(args)
             .map_err(|e| format!("Invalid websearch parameters: {e}"))?;
 
+        homecode_core::privacy::check_network_tool(&ctx.config.privacy, "websearch")?;
         ctx.ask_permission(
             "websearch",
             vec![params.query.clone()],
@@ -272,6 +274,7 @@ impl Tool for CodeSearchTool {
         let params: CodeSearchArgs = serde_json::from_value(args)
             .map_err(|e| format!("Invalid codesearch parameters: {e}"))?;
 
+        homecode_core::privacy::check_network_tool(&ctx.config.privacy, "codesearch")?;
         ctx.ask_permission(
             "codesearch",
             vec![params.query.clone()],
