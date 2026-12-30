@@ -12,6 +12,7 @@ use crate::icons;
 use crate::state::collect_file_changes;
 use crate::theme::{self, Palette};
 use crate::views::components;
+use crate::views::{vcenter, vstart};
 
 fn card_style(p: Palette) -> container::Style {
     theme::surface(if p.dark { p.panel } else { p.card_bg }, p.border, 18.0)
@@ -121,10 +122,10 @@ pub(crate) fn view<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
                         ]
                         .spacing(4)
                         .width(Length::Fill),
-                        button(
+                        button(vcenter(
                             row![
                                 text("Open session")
-                                    .size(13.0)
+                                    .size(14.0)
                                     .color(Color::from_rgb8(0xFB, 0xFB, 0xFB)),
                                 icons::icon(
                                     "arrow-right",
@@ -134,7 +135,7 @@ pub(crate) fn view<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
                             ]
                             .spacing(8)
                             .align_y(Alignment::Center),
-                        )
+                        ))
                         .height(40)
                         .padding([0, 17])
                         .on_press(AppMsg::SelectSession(sid))
@@ -165,11 +166,11 @@ pub(crate) fn view<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
                 ]
                 .spacing(4)
                 .width(Length::Fill),
-                button(
+                button(vcenter(
                     text("New task")
-                        .size(13.0)
+                        .size(14.0)
                         .color(Color::from_rgb8(0xFB, 0xFB, 0xFB))
-                )
+                ))
                 .height(40)
                 .padding([0, 17])
                 .on_press(AppMsg::NewTask)
@@ -207,7 +208,7 @@ pub(crate) fn view<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
                 + session.tokens.reasoning
                 + session.tokens.cache.read
                 + session.tokens.cache.write;
-            let row_button = button(
+            let row_button = button(vstart(
                 row![
                     container(icons::icon(
                         "agent",
@@ -258,7 +259,7 @@ pub(crate) fn view<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
                 .spacing(12)
                 .align_y(Alignment::Center)
                 .width(Length::Fill),
-            )
+            ))
             .width(Length::Fill)
             .height(Length::Fixed(58.0))
             .padding([7, 10])
@@ -283,14 +284,14 @@ pub(crate) fn view<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
             .spacing(8)
             .align_y(Alignment::Center),
             horizontal_space(),
-            button(
+            button(vcenter(
                 row![
                     icons::icon("plus", p.ink, 14.0),
-                    text("New task").size(13.5).color(p.ink),
+                    text("New task").size(14.0).color(p.ink),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
-            )
+            ))
             .height(30)
             .padding([0, 9])
             .on_press(AppMsg::NewTask)
@@ -463,15 +464,18 @@ pub(crate) fn view<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
         .width(Length::Fill);
         let row_el: Element<'a, AppMsg> = if let Some(session) = latest {
             let sid = session.id.clone();
-            button(row_content)
+            button(vstart(row_content))
                 .width(Length::Fill)
-                .height(Length::Fixed(31.0))
+                .height(Length::Fixed(32.0))
                 .padding([3, 1])
                 .on_press(AppMsg::SelectSession(sid))
                 .style(theme::transparent_button(p))
                 .into()
         } else {
-            container(row_content).height(Length::Fixed(31.0)).into()
+            container(row_content)
+                .height(Length::Fixed(32.0))
+                .align_y(Alignment::Center)
+                .into()
         };
         file_list = file_list.push(row_el);
     }
@@ -564,7 +568,8 @@ pub(crate) fn view<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
                         .width(Length::Fill),
                     )
                     .height(Length::Fixed(37.0))
-                    .width(Length::Fill),
+                    .width(Length::Fill)
+                    .align_y(Alignment::Center),
                 );
             }
         }
@@ -711,7 +716,8 @@ pub(crate) fn status_panel<'a>(state: &'a GuiState, width: f32) -> Element<'a, A
                 .align_y(Alignment::Center)
                 .width(Length::Fill),
             )
-            .height(Length::Fixed(29.0)),
+            .height(Length::Fixed(29.0))
+            .align_y(Alignment::Center),
         );
     }
 

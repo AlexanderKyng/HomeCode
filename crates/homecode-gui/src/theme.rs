@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum ColorScheme {
     #[default]
+    Auto,
     Light,
     Dark,
 }
@@ -57,7 +58,7 @@ pub struct Palette {
 impl Palette {
     pub fn for_scheme(scheme: ColorScheme) -> Self {
         match scheme {
-            ColorScheme::Light => Self {
+            ColorScheme::Auto | ColorScheme::Light => Self {
                 app_bg: Color::from_rgb8(0xFA, 0xFA, 0xFA),
                 main_bg: Color::from_rgb8(0xFF, 0xFF, 0xFF),
                 canvas: Color::from_rgb8(0xFF, 0xFF, 0xFF),
@@ -368,12 +369,20 @@ pub fn pill_button(
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
-            background: if active || hovered {
-                Some(p.soft.into())
+            background: if active {
+                Some(p.accent.into())
+            } else if hovered {
+                Some(p.nav_hover.into())
             } else {
                 None
             },
-            text_color: if active || hovered { p.ink } else { p.muted },
+            text_color: if active {
+                p.accent_ink
+            } else if hovered {
+                p.ink
+            } else {
+                p.muted
+            },
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
@@ -602,18 +611,53 @@ pub fn field_input(p: Palette) -> impl Fn(&iced::Theme, text_input::Status) -> t
 
 pub fn pick_list_style(p: Palette) -> impl Fn(&iced::Theme, pick_list::Status) -> pick_list::Style {
     move |_, status| {
-        let opened = matches!(status, pick_list::Status::Opened);
+        let (opened, hovered) = match status {
+            pick_list::Status::Opened => (true, true),
+            pick_list::Status::Hovered => (false, true),
+            pick_list::Status::Active => (false, false),
+        };
+        let bg = if opened || hovered {
+            Color::from_rgba(
+                (p.accent.r + 0.1).min(1.0),
+                (p.accent.g + 0.1).min(1.0),
+                (p.accent.b + 0.1).min(1.0),
+                1.0,
+            )
+        } else {
+            p.accent
+        };
         pick_list::Style {
-            text_color: p.ink,
-            placeholder_color: p.muted,
-            handle_color: p.muted,
-            background: p.canvas.into(),
+            text_color: p.accent_ink,
+            placeholder_color: Color::from_rgba(
+                p.accent_ink.r,
+                p.accent_ink.g,
+                p.accent_ink.b,
+                0.72,
+            ),
+            handle_color: p.accent_ink,
+            background: bg.into(),
             border: Border {
-                color: if opened { p.blue } else { p.border },
+                color: p.accent,
                 width: 1.0,
                 radius: 8.0.into(),
             },
         }
+    }
+}
+
+pub fn pick_list_menu_style(
+    p: Palette,
+) -> impl Fn(&iced::Theme) -> iced::widget::overlay::menu::Style {
+    move |_| iced::widget::overlay::menu::Style {
+        background: p.canvas.into(),
+        border: Border {
+            color: p.border,
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        text_color: p.ink,
+        selected_text_color: p.accent_ink,
+        selected_background: p.accent.into(),
     }
 }
 
@@ -625,9 +669,9 @@ pub fn toggler_style(p: Palette) -> impl Fn(&iced::Theme, toggler::Status) -> to
             toggler::Status::Disabled => (false, false),
         };
         toggler::Style {
-            background: if is_toggled { p.blue } else { p.canvas },
+            background: if is_toggled { p.accent } else { p.canvas },
             background_border_width: 1.0,
-            background_border_color: if is_toggled { p.blue } else { p.border },
+            background_border_color: if is_toggled { p.accent } else { p.border },
             foreground: if hovered {
                 Color::from_rgb8(0xF2, 0xF2, 0xF2)
             } else {

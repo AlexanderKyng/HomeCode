@@ -12,6 +12,7 @@ use crate::app::{
 use crate::icons;
 use crate::theme::{self, Palette};
 use crate::views::components;
+use crate::views::vcenter;
 
 pub(crate) fn view<'a>(state: &'a GuiState) -> Element<'a, AppMsg> {
     let p = state.palette();
@@ -95,22 +96,36 @@ fn toolbar<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
     .align_y(Alignment::Center);
 
     let tabs = row![
-        button(
+        button(vcenter(
             row![
                 icons::icon(
                     "message",
                     if state.conversation_tab == ConversationTab::Messages {
-                        p.ink
+                        p.accent_ink
                     } else {
                         p.muted
                     },
-                    15.0
+                    16.0,
                 ),
-                text("Messages").size(13.0),
+                text("Messages")
+                    .size(15.0)
+                    .color(if state.conversation_tab == ConversationTab::Messages {
+                        p.accent_ink
+                    } else {
+                        p.muted
+                    })
+                    .font(Font {
+                        weight: if state.conversation_tab == ConversationTab::Messages {
+                            iced::font::Weight::Semibold
+                        } else {
+                            iced::font::Weight::Normal
+                        },
+                        ..Font::DEFAULT
+                    }),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
-        )
+        ))
         .height(40)
         .padding([0, 16])
         .on_press(AppMsg::SwitchConversationTab(ConversationTab::Messages))
@@ -118,28 +133,42 @@ fn toolbar<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
             p,
             state.conversation_tab == ConversationTab::Messages,
         )),
-        button(
+        button(vcenter(
             row![
                 icons::icon(
                     "tasks",
                     if state.conversation_tab == ConversationTab::Edits {
-                        p.ink
+                        p.accent_ink
                     } else {
                         p.muted
                     },
-                    15.0
+                    16.0,
                 ),
-                text("Edits").size(13.0),
+                text("Edits")
+                    .size(15.0)
+                    .color(if state.conversation_tab == ConversationTab::Edits {
+                        p.accent_ink
+                    } else {
+                        p.muted
+                    })
+                    .font(Font {
+                        weight: if state.conversation_tab == ConversationTab::Edits {
+                            iced::font::Weight::Semibold
+                        } else {
+                            iced::font::Weight::Normal
+                        },
+                        ..Font::DEFAULT
+                    }),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
-        )
+        ))
         .height(40)
         .padding([0, 16])
         .on_press(AppMsg::SwitchConversationTab(ConversationTab::Edits))
         .style(theme::pill_button(
             p,
-            state.conversation_tab == ConversationTab::Edits
+            state.conversation_tab == ConversationTab::Edits,
         )),
     ]
     .spacing(7)
@@ -158,7 +187,8 @@ fn toolbar<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
             right: 0.0,
             bottom: 9.0,
             left: 0.0,
-        }),
+        })
+        .align_y(Alignment::Center),
         container(text("").size(1))
             .width(Length::Fill)
             .height(1)
@@ -241,7 +271,7 @@ fn messages_panel<'a>(state: &'a GuiState, p: Palette, main_width: f32) -> Eleme
     ];
 
     if !state.follow_bottom && !state.messages.is_empty() {
-        let jump = button(
+        let jump = button(vcenter(
             row![
                 icons::icon("chevron-down", Color::WHITE, 16.0),
                 text("Jump to latest")
@@ -254,7 +284,7 @@ fn messages_panel<'a>(state: &'a GuiState, p: Palette, main_width: f32) -> Eleme
             ]
             .spacing(7)
             .align_y(Alignment::Center),
-        )
+        ))
         .height(38)
         .padding([0, 15])
         .on_press(AppMsg::JumpToLatest)
@@ -355,6 +385,7 @@ fn edits_panel<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
             container(row_button)
                 .width(Length::Fill)
                 .height(Length::Fixed(42.0))
+                .align_y(Alignment::Center)
                 .padding(0),
             container(text("").size(1))
                 .width(Length::Fill)
@@ -742,7 +773,8 @@ pub(crate) fn task_context<'a>(state: &'a GuiState, width: f32) -> Element<'a, A
                 .align_y(Alignment::Center)
                 .width(Length::Fill),
             )
-            .height(Length::Fixed(34.0)),
+            .height(Length::Fixed(34.0))
+            .align_y(Alignment::Center),
         );
     }
     let files_section = container(
@@ -820,7 +852,7 @@ pub(crate) fn task_context<'a>(state: &'a GuiState, width: f32) -> Element<'a, A
                 .color(p.ink)
                 .font(heading_font(iced::font::Weight::ExtraBold)),
             horizontal_space(),
-            button(icons::icon("chevron-right", p.muted, 17.0))
+            button(icons::button_icon("chevron-right", p.muted, 17.0))
                 .width(29)
                 .height(29)
                 .padding(0)

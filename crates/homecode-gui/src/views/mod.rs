@@ -7,7 +7,7 @@ pub(crate) mod settings;
 pub(crate) mod shell;
 
 use iced::widget::{column, container, row, text};
-use iced::{Element, Length, Padding};
+use iced::{Alignment, Element, Length, Padding};
 
 use crate::app::{AppMsg, GuiState, Screen, SettingsTab};
 use crate::theme;
@@ -139,4 +139,20 @@ pub(crate) fn main_content_width(state: &GuiState, screen: Screen) -> f32 {
         0.0
     };
     (state.window_width - left - right - 16.0).max(320.0)
+}
+
+pub(crate) fn vcenter<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    container(content)
+        .height(Length::Fill)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+pub(crate) fn vstart<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    container(content)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Start)
+        .align_y(Alignment::Center)
+        .into()
 }

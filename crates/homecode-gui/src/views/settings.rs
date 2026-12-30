@@ -1,3 +1,4 @@
+use iced::widget::text::Wrapping;
 use iced::widget::{
     button, column, container, horizontal_space, pick_list, row, scrollable, text, toggler,
     vertical_space,
@@ -6,7 +7,8 @@ use iced::{Alignment, Border, Color, Element, Font, Length, Padding};
 
 use crate::app::{AppMsg, GuiState, SettingsTab, heading_font};
 use crate::icons;
-use crate::theme::{self, Palette};
+use crate::theme::{self, ColorScheme, Palette};
+use crate::views::vstart;
 
 pub(crate) fn popup<'a>(state: &'a GuiState, tab: SettingsTab) -> Element<'a, AppMsg> {
     let p = state.palette();
@@ -154,29 +156,26 @@ fn settings_tab<'a>(
     p: Palette,
 ) -> Element<'a, AppMsg> {
     let selected = current == tab;
-    let icon_color = if selected { p.blue } else { p.muted };
-    button(
-        container(
-            row![
-                icons::icon(icon, icon_color, 17.0),
-                text(label)
-                    .size(13.0)
-                    .color(if selected { p.ink } else { p.muted })
-                    .font(Font {
-                        weight: if selected {
-                            iced::font::Weight::Semibold
-                        } else {
-                            iced::font::Weight::Medium
-                        },
-                        ..Font::DEFAULT
-                    }),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .align_x(Alignment::Start),
-    )
+    let icon_color = if selected { p.accent_ink } else { p.muted };
+    button(vstart(
+        row![
+            icons::icon(icon, icon_color, 17.0),
+            text(label)
+                .size(13.0)
+                .wrapping(Wrapping::None)
+                .color(if selected { p.accent_ink } else { p.muted })
+                .font(Font {
+                    weight: if selected {
+                        iced::font::Weight::Semibold
+                    } else {
+                        iced::font::Weight::Medium
+                    },
+                    ..Font::DEFAULT
+                }),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    ))
     .width(Length::Fill)
     .height(Length::Fixed(40.0))
     .padding([0, 9])
@@ -185,13 +184,19 @@ fn settings_tab<'a>(
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
             background: if selected {
-                Some(p.canvas.into())
+                Some(p.accent.into())
             } else if hovered {
                 Some(p.nav_hover.into())
             } else {
                 None
             },
-            text_color: if selected || hovered { p.ink } else { p.muted },
+            text_color: if selected {
+                p.accent_ink
+            } else if hovered {
+                p.ink
+            } else {
+                p.muted
+            },
             border: Border {
                 radius: 9.0.into(),
                 ..Default::default()
@@ -263,6 +268,7 @@ fn toggle_row<'a>(
         )
         .height(Length::Fixed(67.0))
         .padding([0, 0])
+        .align_y(Alignment::Center)
         .into(),
         p,
     )
@@ -336,7 +342,8 @@ fn providers_tab<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
     )
     .text_size(13.5)
     .padding([6, 10])
-    .style(theme::pick_list_style(p));
+    .style(theme::pick_list_style(p))
+    .menu_style(theme::pick_list_menu_style(p));
     let agent_picker = pick_list(
         state.available_agents.as_slice(),
         Some(&state.selected_agent),
@@ -344,7 +351,8 @@ fn providers_tab<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
     )
     .text_size(13.5)
     .padding([6, 10])
-    .style(theme::pick_list_style(p));
+    .style(theme::pick_list_style(p))
+    .menu_style(theme::pick_list_menu_style(p));
 
     let mut col = column![
         group_heading(
@@ -372,6 +380,7 @@ fn providers_tab<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
                 .align_y(Alignment::Center),
             )
             .height(Length::Fixed(67.0))
+            .align_y(Alignment::Center)
             .into(),
             p,
         ),
@@ -395,6 +404,7 @@ fn providers_tab<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
                 .align_y(Alignment::Center),
             )
             .height(Length::Fixed(67.0))
+            .align_y(Alignment::Center)
             .into(),
             p,
         ),
@@ -468,6 +478,7 @@ fn providers_tab<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
                         .align_y(Alignment::Center),
                     )
                     .height(Length::Fixed(54.0))
+                    .align_y(Alignment::Center)
                     .into(),
                     p,
                 ));
@@ -503,6 +514,43 @@ fn appearance_tab<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
         "System Mono"
     };
 
+    const THEME_OPTIONS: &[&str] = &["Auto", "Light", "Dark"];
+    let theme_selected = match state.scheme {
+        ColorScheme::Auto => "Auto",
+        ColorScheme::Light => "Light",
+        ColorScheme::Dark => "Dark",
+    };
+    let theme_row = container(
+        row![
+            column![
+                text("Color theme").size(14.5).color(p.ink).font(Font {
+                    weight: iced::font::Weight::Semibold,
+                    ..Font::DEFAULT
+                }),
+                text("Follow the system appearance or choose Light or Dark.")
+                    .size(12.5)
+                    .color(p.muted),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+            pick_list(THEME_OPTIONS, Some(theme_selected), |value: &str| {
+                AppMsg::SetScheme(match value {
+                    "Light" => ColorScheme::Light,
+                    "Dark" => ColorScheme::Dark,
+                    _ => ColorScheme::Auto,
+                })
+            })
+            .text_size(13.5)
+            .padding([6, 10])
+            .style(theme::pick_list_style(p))
+            .menu_style(theme::pick_list_menu_style(p)),
+        ]
+        .spacing(16)
+        .align_y(Alignment::Center),
+    )
+    .height(Length::Fixed(67.0))
+    .align_y(Alignment::Center);
+
     let ui_row = container(
         row![
             column![
@@ -521,12 +569,14 @@ fn appearance_tab<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
             })
             .text_size(13.5)
             .padding([6, 10])
-            .style(theme::pick_list_style(p)),
+            .style(theme::pick_list_style(p))
+            .menu_style(theme::pick_list_menu_style(p)),
         ]
         .spacing(16)
         .align_y(Alignment::Center),
     )
-    .height(Length::Fixed(67.0));
+    .height(Length::Fixed(67.0))
+    .align_y(Alignment::Center);
 
     let code_row = container(
         row![
@@ -546,12 +596,14 @@ fn appearance_tab<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
             })
             .text_size(13.5)
             .padding([6, 10])
-            .style(theme::pick_list_style(p)),
+            .style(theme::pick_list_style(p))
+            .menu_style(theme::pick_list_menu_style(p)),
         ]
         .spacing(16)
         .align_y(Alignment::Center),
     )
-    .height(Length::Fixed(67.0));
+    .height(Length::Fixed(67.0))
+    .align_y(Alignment::Center);
 
     column![
         group_heading(
@@ -559,6 +611,7 @@ fn appearance_tab<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
             "Tune the reading experience for this workspace.".to_string(),
             p,
         ),
+        with_top_line(theme_row.into(), p),
         with_top_line(ui_row.into(), p),
         with_top_line(code_row.into(), p),
     ]

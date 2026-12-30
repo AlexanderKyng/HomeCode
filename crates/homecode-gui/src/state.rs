@@ -46,7 +46,7 @@ fn default_true() -> bool {
 impl Default for PersistedGuiState {
     fn default() -> Self {
         Self {
-            scheme: ColorScheme::Light,
+            scheme: ColorScheme::Auto,
             selected_model: None,
             selected_agent: None,
             left_open: false,

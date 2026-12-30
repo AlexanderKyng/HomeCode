@@ -6,6 +6,7 @@ use iced::{Alignment, Background, Border, Color, Element, Font, Length, Padding}
 use crate::app::{AppMsg, GuiState, Screen, heading_font, mono_font};
 use crate::icons;
 use crate::theme::{self, Palette};
+use crate::views::vstart;
 
 pub(crate) fn topbar<'a>(state: &'a GuiState) -> Element<'a, AppMsg> {
     let p = state.palette();
@@ -342,20 +343,16 @@ pub(crate) fn left_sidebar<'a>(
                     .map(|n| n.to_string_lossy().to_string())
             })
             .unwrap_or_else(|| "HomeCode".to_string());
-        let project_button = button(
-            container(
-                row![
-                    icons::nav_projects(p, true),
-                    text(project_name)
-                        .size(15)
-                        .color(Color::from_rgb8(0xFB, 0xFB, 0xFB)),
-                ]
-                .spacing(13)
-                .align_y(Alignment::Center),
-            )
-            .width(Length::Fill)
-            .align_x(Alignment::Start),
-        )
+        let project_button = button(vstart(
+            row![
+                icons::nav_projects(p, true),
+                text(project_name)
+                    .size(15)
+                    .color(Color::from_rgb8(0xFB, 0xFB, 0xFB)),
+            ]
+            .spacing(13)
+            .align_y(Alignment::Center),
+        ))
         .width(Length::Fill)
         .height(52)
         .padding([0, 13])
@@ -496,17 +493,13 @@ fn nav_item<'a>(
             .style(move |_| theme::surface(p.count_bg, Color::TRANSPARENT, 999.0)),
         );
     }
-    button(
-        container(content)
-            .width(Length::Fill)
-            .align_x(Alignment::Start),
-    )
-    .width(Length::Fill)
-    .height(52)
-    .padding([0, 13])
-    .on_press(msg)
-    .style(theme::nav_item_button(p, selected))
-    .into()
+    button(vstart(content))
+        .width(Length::Fill)
+        .height(52)
+        .padding([0, 13])
+        .on_press(msg)
+        .style(theme::nav_item_button(p, selected))
+        .into()
 }
 
 #[allow(dead_code)]

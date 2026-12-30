@@ -11,6 +11,7 @@ use crate::app::{AppMsg, GuiState, PendingPermission, PendingQuestion, QuestionV
 use crate::icons;
 use crate::markdown;
 use crate::theme::{self, Palette};
+use crate::views::vstart;
 
 pub(crate) fn status_dot(color: Color, size: f32) -> Element<'static, AppMsg> {
     container(text("").size(1))
@@ -155,16 +156,26 @@ pub(crate) fn question_dock<'a>(
             row![
                 text(option.label.clone())
                     .size(14.5)
-                    .color(p.ink)
+                    .color(if picked { p.accent_ink } else { p.ink })
                     .font(Font {
                         weight: Weight::Medium,
                         ..Font::DEFAULT
                     }),
                 if option.recommended {
                     Element::from(
-                        container(text("Recommended").size(11.0).color(p.blue))
-                            .padding([2, 6])
-                            .style(move |_| theme::surface(p.soft, Color::TRANSPARENT, 999.0)),
+                        container(text("Recommended").size(11.0).color(if picked {
+                            p.accent
+                        } else {
+                            p.accent_ink
+                        }))
+                        .padding([2, 6])
+                        .style(move |_| {
+                            theme::surface(
+                                if picked { p.accent_ink } else { p.accent },
+                                Color::TRANSPARENT,
+                                999.0,
+                            )
+                        }),
                     )
                 } else {
                     Element::from(horizontal_space().width(0))
@@ -515,6 +526,7 @@ pub(crate) fn agent_composer<'a>(state: &'a GuiState, width: f32) -> Element<'a,
         bottom: 7.0,
         left: 16.0,
     })
+    .align_y(Alignment::Center)
     .style(move |_| theme::composer_surface(p))
     .into()
 }
@@ -558,7 +570,8 @@ pub(crate) fn new_session_composer<'a>(state: &'a GuiState, p: Palette) -> Eleme
     .text_size(13.0)
     .padding([6, 9])
     .width(Length::Fixed(118.0))
-    .style(theme::pick_list_style(p));
+    .style(theme::pick_list_style(p))
+    .menu_style(theme::pick_list_menu_style(p));
 
     let model_picker = pick_list(
         state.available_models.as_slice(),
@@ -568,7 +581,8 @@ pub(crate) fn new_session_composer<'a>(state: &'a GuiState, p: Palette) -> Eleme
     .text_size(13.0)
     .padding([6, 9])
     .width(Length::Fixed(224.0))
-    .style(theme::pick_list_style(p));
+    .style(theme::pick_list_style(p))
+    .menu_style(theme::pick_list_menu_style(p));
 
     let can_send = state.can_submit_prompt();
     let sending = state.is_sending();
@@ -603,7 +617,8 @@ pub(crate) fn new_session_composer<'a>(state: &'a GuiState, p: Palette) -> Eleme
         right: 10.0,
         bottom: 0.0,
         left: 10.0,
-    });
+    })
+    .align_y(Alignment::Center);
 
     container(column![editor, footer].spacing(0).width(Length::Fill))
         .width(Length::Fill)
@@ -929,7 +944,7 @@ fn tool_card<'a>(
         .align_y(Alignment::Center)
         .align_x(Alignment::Center)
         .style(move |_| theme::surface(p.button_bg, Color::TRANSPARENT, 11.0));
-    let summary_button = button(
+    let summary_button = button(vstart(
         row![
             icon_square,
             text(summary_text)
@@ -949,8 +964,9 @@ fn tool_card<'a>(
         .spacing(13)
         .align_y(Alignment::Center)
         .width(Length::Fill),
-    )
+    ))
     .width(Length::Fill)
+    .height(Length::Fixed(88.0))
     .padding(Padding {
         top: 14.0,
         right: 16.0,

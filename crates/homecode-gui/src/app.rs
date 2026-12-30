@@ -236,6 +236,8 @@ pub enum AppMsg {
     ToggleLeftPanel,
     ToggleRightPanel,
     ToggleTheme,
+    SetScheme(ColorScheme),
+    SystemThemeChecked(bool),
     ToggleSearch,
     CloseSearch,
     SearchChanged(String),
@@ -341,6 +343,8 @@ pub struct GuiState {
     pub(crate) init_error: Option<String>,
     pub(crate) screen: Screen,
     pub(crate) scheme: ColorScheme,
+    pub(crate) system_dark: bool,
+    pub(crate) last_theme_poll: Instant,
     pub(crate) left_open: bool,
     pub(crate) right_open: bool,
     pub(crate) search_open: bool,
@@ -448,6 +452,8 @@ impl GuiState {
             init_error: None,
             screen: Screen::Agent,
             scheme: persisted.scheme,
+            system_dark: detect_system_dark(),
+            last_theme_poll: Instant::now(),
             left_open: persisted.left_open,
             right_open: persisted.right_open,
             search_open: false,
@@ -776,8 +782,21 @@ impl GuiState {
         )
     }
 
+    pub(crate) fn effective_scheme(&self) -> ColorScheme {
+        match self.scheme {
+            ColorScheme::Auto => {
+                if self.system_dark {
+                    ColorScheme::Dark
+                } else {
+                    ColorScheme::Light
+                }
+            }
+            explicit => explicit,
+        }
+    }
+
     pub(crate) fn palette(&self) -> Palette {
-        Palette::for_scheme(self.scheme)
+        Palette::for_scheme(self.effective_scheme())
     }
 
     pub fn subscription(&self) -> Subscription<AppMsg> {
@@ -809,6 +828,30 @@ impl GuiState {
             AppMsg::Tick => {
                 self.now_ms = chrono::Utc::now().timestamp_millis();
                 self.now_instant = Instant::now();
+                if self.scheme == ColorScheme::Auto
+                    && self.last_theme_poll.elapsed() >= Duration::from_secs(3)
+                {
+                    self.last_theme_poll = Instant::now();
+                    return Task::perform(
+                        async {
+                            tokio::task::spawn_blocking(detect_system_dark)
+                                .await
+                                .unwrap_or(false)
+                        },
+                        AppMsg::SystemThemeChecked,
+                    );
+                }
+                Task::none()
+            }
+            AppMsg::SetScheme(scheme) => {
+                self.scheme = scheme;
+                self.save_persisted();
+                Task::none()
+            }
+            AppMsg::SystemThemeChecked(is_dark) => {
+                if self.system_dark != is_dark {
+                    self.system_dark = is_dark;
+                }
                 Task::none()
             }
             AppMsg::Escape => {
@@ -958,9 +1001,9 @@ impl GuiState {
                 Task::none()
             }
             AppMsg::ToggleTheme => {
-                self.scheme = match self.scheme {
+                self.scheme = match self.effective_scheme() {
                     ColorScheme::Light => ColorScheme::Dark,
-                    ColorScheme::Dark => ColorScheme::Light,
+                    ColorScheme::Dark | ColorScheme::Auto => ColorScheme::Light,
                 };
                 self.save_persisted();
                 Task::none()
@@ -1815,6 +1858,10 @@ impl GuiState {
     pub fn view(&self) -> Element<'_, AppMsg> {
         views::root(self)
     }
+}
+
+fn detect_system_dark() -> bool {
+    matches!(dark_light::detect(), dark_light::Mode::Dark)
 }
 
 fn handle_shortcut(key: keyboard::Key, modifiers: keyboard::Modifiers) -> Option<AppMsg> {

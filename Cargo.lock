@@ -2096,6 +2096,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",
+ "dark-light",
  "futures",
  "homecode-core",
  "homecode-llm",
