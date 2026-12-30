@@ -549,7 +549,6 @@ pub fn composer_editor(
             width: 0.0,
             radius: 10.0.into(),
         },
-        icon: p.muted,
         placeholder: p.muted,
         value: p.ink,
         selection: Color::from_rgba(p.blue.r, p.blue.g, p.blue.b, 0.25),
@@ -566,7 +565,6 @@ pub fn composer_editor_new(
             width: 0.0,
             radius: 0.0.into(),
         },
-        icon: p.new_muted,
         placeholder: p.new_muted,
         value: p.new_ink,
         selection: Color::from_rgba(p.blue.r, p.blue.g, p.blue.b, 0.25),
@@ -575,7 +573,7 @@ pub fn composer_editor_new(
 
 pub fn search_input(p: Palette) -> impl Fn(&iced::Theme, text_input::Status) -> text_input::Style {
     move |_, status| {
-        let focused = matches!(status, text_input::Status::Focused);
+        let focused = matches!(status, text_input::Status::Focused { .. });
         text_input::Style {
             background: Color::TRANSPARENT.into(),
             border: Border {
@@ -593,7 +591,7 @@ pub fn search_input(p: Palette) -> impl Fn(&iced::Theme, text_input::Status) -> 
 
 pub fn field_input(p: Palette) -> impl Fn(&iced::Theme, text_input::Status) -> text_input::Style {
     move |_, status| {
-        let focused = matches!(status, text_input::Status::Focused);
+        let focused = matches!(status, text_input::Status::Focused { .. });
         text_input::Style {
             background: p.canvas.into(),
             border: Border {
@@ -612,7 +610,7 @@ pub fn field_input(p: Palette) -> impl Fn(&iced::Theme, text_input::Status) -> t
 pub fn pick_list_style(p: Palette) -> impl Fn(&iced::Theme, pick_list::Status) -> pick_list::Style {
     move |_, status| {
         let (opened, hovered) = match status {
-            pick_list::Status::Opened => (true, true),
+            pick_list::Status::Opened { .. } => (true, true),
             pick_list::Status::Hovered => (false, true),
             pick_list::Status::Active => (false, false),
         };
@@ -658,6 +656,7 @@ pub fn pick_list_menu_style(
         text_color: p.ink,
         selected_text_color: p.accent_ink,
         selected_background: p.accent.into(),
+        shadow: iced::Shadow::default(),
     }
 }
 
@@ -666,19 +665,23 @@ pub fn toggler_style(p: Palette) -> impl Fn(&iced::Theme, toggler::Status) -> to
         let (is_toggled, hovered) = match status {
             toggler::Status::Active { is_toggled } => (is_toggled, false),
             toggler::Status::Hovered { is_toggled } => (is_toggled, true),
-            toggler::Status::Disabled => (false, false),
+            toggler::Status::Disabled { is_toggled } => (is_toggled, false),
         };
         toggler::Style {
-            background: if is_toggled { p.accent } else { p.canvas },
+            background: if is_toggled { p.accent } else { p.canvas }.into(),
             background_border_width: 1.0,
             background_border_color: if is_toggled { p.accent } else { p.border },
             foreground: if hovered {
                 Color::from_rgb8(0xF2, 0xF2, 0xF2)
             } else {
                 Color::WHITE
-            },
+            }
+            .into(),
             foreground_border_width: 0.0,
             foreground_border_color: Color::TRANSPARENT,
+            text_color: None,
+            border_radius: None,
+            padding_ratio: 0.2,
         }
     }
 }
@@ -695,7 +698,7 @@ pub fn progress_bar_style(p: Palette) -> impl Fn(&iced::Theme) -> progress_bar::
 }
 
 pub fn scrollable_style(
-    _p: Palette,
+    p: Palette,
     thumb_visible: bool,
 ) -> impl Fn(&iced::Theme, scrollable::Status) -> scrollable::Style {
     move |_, _| scrollable::Style {
@@ -704,11 +707,12 @@ pub fn scrollable_style(
             background: None,
             border: Border::default(),
             scroller: scrollable::Scroller {
-                color: if thumb_visible {
+                background: if thumb_visible {
                     Color::from_rgba8(142, 148, 159, 97.0 / 255.0)
                 } else {
                     Color::TRANSPARENT
-                },
+                }
+                .into(),
                 border: Border {
                     radius: 999.0.into(),
                     ..Default::default()
@@ -719,11 +723,17 @@ pub fn scrollable_style(
             background: None,
             border: Border::default(),
             scroller: scrollable::Scroller {
-                color: Color::TRANSPARENT,
+                background: Color::TRANSPARENT.into(),
                 border: Border::default(),
             },
         },
         gap: None,
+        auto_scroll: scrollable::AutoScroll {
+            background: Color::TRANSPARENT.into(),
+            border: Border::default(),
+            shadow: iced::Shadow::default(),
+            icon: p.muted,
+        },
     }
 }
 

@@ -1,12 +1,11 @@
-use iced::widget::{
-    button, column, container, horizontal_space, mouse_area, row, text, text_input, vertical_space,
-};
+use iced::widget::{button, column, container, mouse_area, row, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Font, Length, Padding};
 
 use crate::app::{AppMsg, GuiState, Screen, heading_font, mono_font};
 use crate::icons;
 use crate::theme::{self, Palette};
 use crate::views::vstart;
+use crate::views::{horizontal_space, vertical_space};
 
 pub(crate) fn topbar<'a>(state: &'a GuiState) -> Element<'a, AppMsg> {
     let p = state.palette();
@@ -363,26 +362,14 @@ pub(crate) fn left_sidebar<'a>(
         inner = inner.push(vertical_space().height(12));
         inner = inner.push(
             container(
-                column![
-                    icons::icon("spark", p.blue, 22.0),
-                    text("Build more\ntomorrow, today.")
-                        .size(19)
-                        .color(p.ink)
-                        .font(Font {
-                            weight: iced::font::Weight::Semibold,
-                            ..Font::DEFAULT
-                        }),
-                    vertical_space().height(6),
-                    text(format!("HomeCode v{}-dev", env!("CARGO_PKG_VERSION")))
-                        .size(12)
-                        .color(p.muted),
-                ]
-                .spacing(10)
-                .width(Length::Fill),
+                text(format!("HomeCode v{}-dev", env!("CARGO_PKG_VERSION")))
+                    .size(12)
+                    .color(p.muted),
             )
-            .height(Length::Fixed(153.0))
+            .height(Length::Fixed(56.0))
             .padding(18)
             .width(Length::Fill)
+            .align_y(Alignment::Center)
             .style(move |_| theme::surface(p.panel, Color::TRANSPARENT, 17.0)),
         );
     }

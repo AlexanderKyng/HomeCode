@@ -16,7 +16,7 @@ homecode-llm = { path = "../homecode-llm" }
 homecode-session = { path = "../homecode-session" }
 homecode-storage = { path = "../homecode-storage" }
 homecode-tools = { path = "../homecode-tools" }
-iced = { version = "0.13", features = ["tokio", "image", "svg"] }
+iced = { version = "0.14", features = ["tokio", "image", "svg"] }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -25,5 +25,5 @@ tracing.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
-iced_runtime = "0.13"
+iced_runtime = "0.14"
 tempfile.workspace = true

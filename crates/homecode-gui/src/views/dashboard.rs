@@ -1,8 +1,6 @@
 use chrono::TimeZone;
 use iced::widget::text::Wrapping;
-use iced::widget::{
-    button, column, container, horizontal_space, row, scrollable, text, vertical_space,
-};
+use iced::widget::{button, column, container, row, scrollable, text};
 use iced::{Alignment, Color, Element, Font, Length, Padding};
 
 use crate::app::{
@@ -12,6 +10,7 @@ use crate::icons;
 use crate::state::collect_file_changes;
 use crate::theme::{self, Palette};
 use crate::views::components;
+use crate::views::{horizontal_space, vertical_space};
 use crate::views::{vcenter, vstart};
 
 fn card_style(p: Palette) -> container::Style {
@@ -412,7 +411,7 @@ pub(crate) fn view<'a>(state: &'a GuiState, width: f32) -> Element<'a, AppMsg> {
             .align_y(Alignment::Center),
         ]
         .width(Length::Fill),
-        row![project_card, horizontal_space()].width(Length::Fill),
+        row![project_card].width(Length::Fill),
     ]
     .spacing(11)
     .width(Length::Fill);

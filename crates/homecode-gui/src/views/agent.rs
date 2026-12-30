@@ -1,8 +1,5 @@
 use iced::widget::text::Wrapping;
-use iced::widget::{
-    button, column, container, horizontal_space, progress_bar, row, scrollable, text,
-    vertical_space,
-};
+use iced::widget::{button, column, container, progress_bar, row, scrollable, text};
 use iced::{Alignment, Border, Color, Element, Font, Length, Padding};
 
 use crate::app::{
@@ -13,6 +10,7 @@ use crate::icons;
 use crate::theme::{self, Palette};
 use crate::views::components;
 use crate::views::vcenter;
+use crate::views::{horizontal_space, vertical_space};
 
 pub(crate) fn view<'a>(state: &'a GuiState) -> Element<'a, AppMsg> {
     let p = state.palette();
@@ -176,7 +174,7 @@ fn toolbar<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
 
     column![
         container(
-            row![tabs, horizontal_space(), metrics]
+            row![tabs, metrics]
                 .align_y(Alignment::Center)
                 .width(Length::Fill),
         )
@@ -304,6 +302,7 @@ fn messages_panel<'a>(state: &'a GuiState, p: Palette, main_width: f32) -> Eleme
                     radius: 18.0.into(),
                     ..Default::default()
                 },
+                snap: false,
                 shadow: iced::Shadow {
                     color: Color::from_rgba(0.0, 0.0, 0.0, 0.18),
                     offset: iced::Vector::new(0.0, 5.0),
@@ -826,7 +825,7 @@ pub(crate) fn task_context<'a>(state: &'a GuiState, width: f32) -> Element<'a, A
             ]
             .align_y(Alignment::Center),
             progress_bar(0.0..=100.0, usage.percent)
-                .height(10)
+                .girth(10)
                 .style(theme::progress_bar_style(p)),
             row![
                 text(format!("{} tokens", format_number(usage.tokens)))

@@ -1,9 +1,10 @@
-use iced::widget::{column, container, vertical_space};
+use iced::widget::{column, container};
 use iced::{Alignment, Element, Length, Padding};
 
 use crate::app::{AppMsg, GuiState};
 use crate::icons;
 use crate::views::components;
+use crate::views::vertical_space;
 
 pub(crate) fn view<'a>(state: &'a GuiState) -> Element<'a, AppMsg> {
     let p = state.palette();

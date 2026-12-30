@@ -104,10 +104,72 @@ pub(crate) fn root(state: &GuiState) -> Element<'_, AppMsg> {
         .into();
     }
 
-    container(content)
+    let surface: Element<'_, AppMsg> = container(content)
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_| theme::window_surface(p, 14.0))
+        .into();
+
+    iced::widget::stack![surface, resize_handles()].into()
+}
+
+fn resize_handle(
+    direction: iced::window::Direction,
+    width: Length,
+    height: Length,
+) -> Element<'static, AppMsg> {
+    iced::widget::mouse_area(iced::widget::Space::new().width(width).height(height))
+        .on_press(AppMsg::ResizeWindow(direction))
+        .into()
+}
+
+fn resize_handles() -> Element<'static, AppMsg> {
+    use iced::window::Direction;
+    const EDGE: f32 = 8.0;
+    const CORNER: f32 = 14.0;
+
+    let top = row![
+        resize_handle(
+            Direction::NorthWest,
+            Length::Fixed(CORNER),
+            Length::Fixed(EDGE)
+        ),
+        resize_handle(Direction::North, Length::Fill, Length::Fixed(EDGE)),
+        resize_handle(
+            Direction::NorthEast,
+            Length::Fixed(CORNER),
+            Length::Fixed(EDGE)
+        ),
+    ]
+    .height(Length::Fixed(EDGE));
+
+    let middle = row![
+        resize_handle(Direction::West, Length::Fixed(EDGE), Length::Fill),
+        iced::widget::Space::new()
+            .width(Length::Fill)
+            .height(Length::Fill),
+        resize_handle(Direction::East, Length::Fixed(EDGE), Length::Fill),
+    ]
+    .height(Length::Fill);
+
+    let bottom = row![
+        resize_handle(
+            Direction::SouthWest,
+            Length::Fixed(CORNER),
+            Length::Fixed(EDGE)
+        ),
+        resize_handle(Direction::South, Length::Fill, Length::Fixed(EDGE)),
+        resize_handle(
+            Direction::SouthEast,
+            Length::Fixed(CORNER),
+            Length::Fixed(EDGE)
+        ),
+    ]
+    .height(Length::Fixed(EDGE));
+
+    column![top, middle, bottom]
+        .width(Length::Fill)
+        .height(Length::Fill)
         .into()
 }
 
@@ -155,4 +217,12 @@ pub(crate) fn vstart<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'
         .align_x(Alignment::Start)
         .align_y(Alignment::Center)
         .into()
+}
+
+pub(crate) fn horizontal_space() -> iced::widget::Space {
+    iced::widget::space::horizontal()
+}
+
+pub(crate) fn vertical_space() -> iced::widget::Space {
+    iced::widget::space::vertical()
 }

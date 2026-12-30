@@ -1,14 +1,12 @@
 use iced::widget::text::Wrapping;
-use iced::widget::{
-    button, column, container, horizontal_space, pick_list, row, scrollable, text, toggler,
-    vertical_space,
-};
+use iced::widget::{button, column, container, pick_list, row, scrollable, text, toggler};
 use iced::{Alignment, Border, Color, Element, Font, Length, Padding};
 
 use crate::app::{AppMsg, GuiState, SettingsTab, heading_font};
 use crate::icons;
 use crate::theme::{self, ColorScheme, Palette};
 use crate::views::vstart;
+use crate::views::{horizontal_space, vertical_space};
 
 pub(crate) fn popup<'a>(state: &'a GuiState, tab: SettingsTab) -> Element<'a, AppMsg> {
     let p = state.palette();

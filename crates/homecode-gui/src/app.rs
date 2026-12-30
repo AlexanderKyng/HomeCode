@@ -311,6 +311,7 @@ pub enum AppMsg {
     Escape,
     WindowResized(window::Id, Size),
     DragWindow,
+    ResizeWindow(window::Direction),
     MinimizeWindow,
     ToggleMaximizeWindow,
     CloseWindow,
@@ -390,35 +391,73 @@ pub struct GuiState {
     pub(crate) window_height: f32,
     pub(crate) window_maximized: bool,
 
-    pub(crate) feed_scroll_id: scrollable::Id,
+    pub(crate) feed_scroll_id: iced::widget::Id,
+}
+
+#[derive(Clone)]
+struct BusSubscriptionData {
+    id: usize,
+    bus: homecode_core::bus::Bus,
+}
+
+impl std::hash::Hash for BusSubscriptionData {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+    }
+}
+
+fn engine_bus_stream(source: &BusSubscriptionData) -> futures::stream::BoxStream<'static, AppMsg> {
+    use futures::StreamExt;
+    stream::unfold(source.bus.subscribe(), |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(ev) => return Some((AppMsg::Bus(ev), rx)),
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    })
+    .boxed()
 }
 
 pub fn run_gui(options: LaunchOptions) -> iced::Result {
     let icon =
         window::icon::from_file_data(include_bytes!("../../../assets/homecode-512.png"), None).ok();
+    #[cfg(target_os = "linux")]
+    let platform_specific = window::settings::PlatformSpecific {
+        application_id: "homecode".to_string(),
+        ..Default::default()
+    };
     let window_settings = window::Settings {
         size: Size::new(1380.0, 964.0),
         min_size: Some(Size::new(920.0, 600.0)),
         icon,
         decorations: false,
         transparent: true,
+        #[cfg(target_os = "linux")]
+        platform_specific,
         ..Default::default()
     };
 
-    iced::application("HomeCode", GuiState::update, GuiState::view)
-        .font(include_bytes!("../../../assets/Inter.ttf").as_slice())
-        .font(include_bytes!("../../../assets/GoogleSansFlex.ttf").as_slice())
-        .font(include_bytes!("../../../assets/Montserrat-Regular.ttf").as_slice())
-        .font(include_bytes!("../../../assets/Montserrat-Medium.ttf").as_slice())
-        .font(include_bytes!("../../../assets/Montserrat-SemiBold.ttf").as_slice())
-        .font(include_bytes!("../../../assets/Montserrat-Bold.ttf").as_slice())
-        .font(include_bytes!("../../../assets/Montserrat-ExtraBold.ttf").as_slice())
-        .font(include_bytes!("../../../assets/Montserrat-Black.ttf").as_slice())
-        .default_font(Font::with_name("Inter"))
-        .theme(GuiState::iced_theme)
-        .subscription(GuiState::subscription)
-        .window(window_settings)
-        .run_with(move || GuiState::boot(options))
+    iced::application(
+        move || GuiState::boot(options.clone()),
+        GuiState::update,
+        GuiState::view,
+    )
+    .title("HomeCode")
+    .font(include_bytes!("../../../assets/Inter.ttf").as_slice())
+    .font(include_bytes!("../../../assets/GoogleSansFlex.ttf").as_slice())
+    .font(include_bytes!("../../../assets/Montserrat-Regular.ttf").as_slice())
+    .font(include_bytes!("../../../assets/Montserrat-Medium.ttf").as_slice())
+    .font(include_bytes!("../../../assets/Montserrat-SemiBold.ttf").as_slice())
+    .font(include_bytes!("../../../assets/Montserrat-Bold.ttf").as_slice())
+    .font(include_bytes!("../../../assets/Montserrat-ExtraBold.ttf").as_slice())
+    .font(include_bytes!("../../../assets/Montserrat-Black.ttf").as_slice())
+    .default_font(Font::with_name("Inter"))
+    .theme(GuiState::iced_theme)
+    .subscription(GuiState::subscription)
+    .window(window_settings)
+    .run()
 }
 
 impl GuiState {
@@ -493,7 +532,7 @@ impl GuiState {
             window_width: 1380.0,
             window_height: 964.0,
             window_maximized: false,
-            feed_scroll_id: scrollable::Id::unique(),
+            feed_scroll_id: iced::widget::Id::unique(),
         };
 
         let init_task = Task::batch([
@@ -505,7 +544,7 @@ impl GuiState {
                 },
                 AppMsg::EngineReady,
             ),
-            window::get_latest().map(|id| match id {
+            window::latest().map(|id| match id {
                 Some(id) => AppMsg::WindowResized(id, Size::new(1380.0, 964.0)),
                 None => AppMsg::Noop,
             }),
@@ -598,7 +637,7 @@ impl GuiState {
     pub fn composer_text(&self) -> String {
         self.composer_content
             .lines()
-            .map(|l| l.to_string())
+            .map(|l| l.text.to_string())
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -802,21 +841,16 @@ impl GuiState {
     pub fn subscription(&self) -> Subscription<AppMsg> {
         let tick = iced::time::every(Duration::from_secs(1)).map(|_| AppMsg::Tick);
         let resize = window::resize_events().map(|(id, size)| AppMsg::WindowResized(id, size));
-        let shortcuts = keyboard::on_key_press(handle_shortcut);
+        let shortcuts = keyboard::listen().filter_map(|event| match event {
+            keyboard::Event::KeyPressed { key, modifiers, .. } => handle_shortcut(key, modifiers),
+            _ => None,
+        });
         if let Some(engine) = &self.engine {
-            let bus = engine.bus.clone();
-            let bus_sub = Subscription::run_with_id(
-                "homecode-engine-bus",
-                stream::unfold(bus.subscribe(), |mut rx| async move {
-                    loop {
-                        match rx.recv().await {
-                            Ok(ev) => return Some((AppMsg::Bus(ev), rx)),
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                            Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
-                        }
-                    }
-                }),
-            );
+            let source = BusSubscriptionData {
+                id: &engine.bus as *const homecode_core::bus::Bus as usize,
+                bus: engine.bus.clone(),
+            };
+            let bus_sub = Subscription::run_with(source, engine_bus_stream);
             Subscription::batch([bus_sub, tick, resize, shortcuts])
         } else {
             Subscription::batch([tick, resize, shortcuts])
@@ -883,6 +917,12 @@ impl GuiState {
                 }
                 Task::none()
             }
+            AppMsg::ResizeWindow(direction) => {
+                if let Some(id) = self.window_id {
+                    return window::drag_resize::<AppMsg>(id, direction);
+                }
+                Task::none()
+            }
             AppMsg::MinimizeWindow => {
                 if let Some(id) = self.window_id {
                     return window::minimize::<AppMsg>(id, true);
@@ -937,7 +977,7 @@ impl GuiState {
                 if loaded_initial {
                     Task::batch([
                         discover_task,
-                        scrollable::snap_to(
+                        iced::widget::operation::snap_to(
                             self.feed_scroll_id.clone(),
                             scrollable::RelativeOffset::END,
                         ),
@@ -1178,7 +1218,7 @@ impl GuiState {
                         run_id,
                         result: Box::new(result),
                     }),
-                    scrollable::snap_to(
+                    iced::widget::operation::snap_to(
                         self.feed_scroll_id.clone(),
                         scrollable::RelativeOffset::END,
                     ),
@@ -1219,7 +1259,7 @@ impl GuiState {
                     self.refresh_sessions(&engine);
                 }
                 if self.follow_bottom && self.screen == Screen::Agent {
-                    scrollable::snap_to(
+                    iced::widget::operation::snap_to(
                         self.feed_scroll_id.clone(),
                         scrollable::RelativeOffset::END,
                     )
@@ -1272,7 +1312,7 @@ impl GuiState {
                     };
                     self.load_session_into_view(&engine, &sid);
                     self.screen = Screen::Agent;
-                    return scrollable::snap_to(
+                    return iced::widget::operation::snap_to(
                         self.feed_scroll_id.clone(),
                         scrollable::RelativeOffset::END,
                     );
@@ -1384,7 +1424,10 @@ impl GuiState {
             AppMsg::JumpToLatest => {
                 self.follow_bottom = true;
                 self.last_scroll_snap = Some(Instant::now());
-                scrollable::snap_to(self.feed_scroll_id.clone(), scrollable::RelativeOffset::END)
+                iced::widget::operation::snap_to(
+                    self.feed_scroll_id.clone(),
+                    scrollable::RelativeOffset::END,
+                )
             }
             AppMsg::ReplyPermission { request_id, reply } => {
                 if let Some(engine) = &self.engine {
@@ -1773,7 +1816,7 @@ impl GuiState {
                     .is_none_or(|prev| now.duration_since(prev) >= Duration::from_millis(60));
             if throttle_ok {
                 self.last_scroll_snap = Some(now);
-                return scrollable::snap_to(
+                return iced::widget::operation::snap_to(
                     self.feed_scroll_id.clone(),
                     scrollable::RelativeOffset::END,
                 );

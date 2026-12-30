@@ -1,10 +1,7 @@
 use iced::font::Weight;
 use iced::keyboard;
 use iced::widget::text::Wrapping;
-use iced::widget::{
-    button, column, container, horizontal_space, pick_list, row, text, text_editor, text_input,
-    vertical_space,
-};
+use iced::widget::{button, column, container, pick_list, row, text, text_editor, text_input};
 use iced::{Alignment, Border, Color, Element, Font, Length, Padding};
 
 use crate::app::{AppMsg, GuiState, PendingPermission, PendingQuestion, QuestionView, mono_font};
@@ -12,6 +9,7 @@ use crate::icons;
 use crate::markdown;
 use crate::theme::{self, Palette};
 use crate::views::vstart;
+use crate::views::{horizontal_space, vertical_space};
 
 pub(crate) fn status_dot(color: Color, size: f32) -> Element<'static, AppMsg> {
     container(text("").size(1))
@@ -471,7 +469,7 @@ pub(crate) fn agent_composer<'a>(state: &'a GuiState, width: f32) -> Element<'a,
         .placeholder("Message HomeCode or ask a question...")
         .on_action(AppMsg::ComposerAction)
         .key_binding(|key_press| {
-            if key_press.status != text_editor::Status::Focused {
+            if !matches!(key_press.status, text_editor::Status::Focused { .. }) {
                 return None;
             }
             if matches!(
@@ -538,7 +536,7 @@ pub(crate) fn new_session_composer<'a>(state: &'a GuiState, p: Palette) -> Eleme
         .placeholder("Message HomeCode...")
         .on_action(AppMsg::ComposerAction)
         .key_binding(|key_press| {
-            if key_press.status != text_editor::Status::Focused {
+            if !matches!(key_press.status, text_editor::Status::Focused { .. }) {
                 return None;
             }
             if matches!(
