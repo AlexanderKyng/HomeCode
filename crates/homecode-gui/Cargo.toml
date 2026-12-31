@@ -13,6 +13,7 @@ dark-light.workspace = true
 futures.workspace = true
 homecode-core = { path = "../homecode-core" }
 homecode-llm = { path = "../homecode-llm" }
+homecode-mobile = { path = "../homecode-mobile" }
 homecode-session = { path = "../homecode-session" }
 homecode-storage = { path = "../homecode-storage" }
 homecode-tools = { path = "../homecode-tools" }

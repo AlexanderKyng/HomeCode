@@ -9,6 +9,7 @@ use homecode_core::bus::BusEvent;
 use homecode_core::ir::{Part, ToolStateKind};
 use homecode_core::paths::AppPaths;
 use homecode_core::permission::Reply;
+use homecode_mobile::{MobileController, MobileSettings, relay};
 use homecode_session::SessionEngine;
 use tracing_subscriber::EnvFilter;
 
@@ -87,6 +88,29 @@ enum Commands {
         host: String,
         #[arg(short, long, default_value_t = 4096)]
         port: u16,
+        /// Force-enable Android/mobile connectivity for this Core instance
+        #[arg(long, default_value_t = false)]
+        mobile: bool,
+    },
+    /// Run the blind encrypted relay server for remote Android connectivity
+    Relay {
+        /// Public TCP listener that forwards raw TLS by SNI (e.g. 0.0.0.0:8443)
+        #[arg(long)]
+        public_listen: String,
+        /// Host control listener (put behind TLS/reverse proxy when internet-facing)
+        #[arg(long)]
+        control_listen: String,
+        /// DNS suffix; Android connects to https://<nodeId>.<domain>:<port>
+        #[arg(long)]
+        domain: String,
+        /// Shared host registration secret (>= 24 chars)
+        #[arg(long, env = "HOMECODE_RELAY_TOKEN")]
+        token: String,
+    },
+    /// Inspect or configure Android/mobile connectivity
+    Mobile {
+        #[command(subcommand)]
+        action: MobileAction,
     },
     /// Start the native NDJSON stdio ACP (Agent Client Protocol) server
     Acp,
@@ -102,6 +126,21 @@ enum Commands {
         #[command(subcommand)]
         action: AuthAction,
     },
+}
+
+#[derive(Subcommand)]
+enum MobileAction {
+    /// Enable mobile connectivity in the persisted settings
+    Enable {
+        #[arg(long, default_value = "0.0.0.0:8443")]
+        bind: String,
+    },
+    /// Disable mobile connectivity in the persisted settings
+    Disable,
+    /// Show mobile connectivity status and paired devices
+    Status,
+    /// Generate a short-lived pairing URI for the Android client
+    Pair,
 }
 
 #[derive(Subcommand)]
@@ -208,13 +247,113 @@ async fn async_main(cli: Cli, workspace: PathBuf) -> anyhow::Result<()> {
             )
             .await?;
         }
-        Some(Commands::Serve { host, port }) => {
+        Some(Commands::Serve { host, port, mobile }) => {
             let engine = SessionEngine::init(workspace, cli.dangerously_skip_permissions)
                 .await
                 .map_err(anyhow::Error::msg)?;
-            homecode_server::http::serve(engine, &host, port)
+            let paths = engine.paths.clone();
+            let mobile_controller = match MobileController::load(engine.clone(), paths) {
+                Ok(controller) => {
+                    if mobile {
+                        let _ = controller.hub.update_settings(|s| s.enabled = true);
+                    }
+                    if let Err(err) = controller.start_if_enabled().await {
+                        eprintln!("mobile connectivity not started: {err}");
+                    } else if controller.hub.settings().enabled {
+                        let st = controller.status();
+                        if let Some(url) = st.lan_url {
+                            eprintln!("homecode mobile listening at {url}");
+                        }
+                    }
+                    Some(controller)
+                }
+                Err(_) => {
+                    eprintln!("mobile integration could not be initialized");
+                    None
+                }
+            };
+            let result = homecode_server::http::serve(engine, &host, port)
+                .await
+                .map_err(anyhow::Error::msg);
+            // Keep the controller (and therefore the mobile server/relay
+            // shutdown handles) alive for the lifetime of the Core server.
+            drop(mobile_controller);
+            result?;
+        }
+        Some(Commands::Relay {
+            public_listen,
+            control_listen,
+            domain,
+            token,
+        }) => {
+            relay::run_relay(&public_listen, &control_listen, &domain, &token)
                 .await
                 .map_err(anyhow::Error::msg)?;
+        }
+        Some(Commands::Mobile { action }) => {
+            let paths = AppPaths::resolve();
+            match action {
+                MobileAction::Enable { bind } => {
+                    let mut cfg = MobileSettings::load(&paths);
+                    cfg.enabled = true;
+                    cfg.bind_addr = bind;
+                    cfg.save(&paths).map_err(anyhow::Error::msg)?;
+                    println!("Mobile connectivity enabled for {}", cfg.bind_addr);
+                    println!("Restart the desktop app or `homecode serve` to bind the listener.");
+                }
+                MobileAction::Disable => {
+                    let mut cfg = MobileSettings::load(&paths);
+                    cfg.enabled = false;
+                    cfg.save(&paths).map_err(anyhow::Error::msg)?;
+                    println!("Mobile connectivity disabled.");
+                }
+                MobileAction::Status => {
+                    let engine = SessionEngine::init(workspace, true)
+                        .await
+                        .map_err(anyhow::Error::msg)?;
+                    let controller =
+                        MobileController::load(engine, paths).map_err(anyhow::Error::msg)?;
+                    let st = controller.status();
+                    println!("enabled: {}", st.enabled);
+                    println!("listening: {}", st.listening);
+                    println!("lan_url: {}", st.lan_url.unwrap_or_else(|| "-".into()));
+                    println!("relay_url: {}", st.relay_url.unwrap_or_else(|| "-".into()));
+                    println!("relay_connected: {}", st.relay_connected);
+                    println!(
+                        "cert_pin: {}",
+                        st.cert_pin_sha256.unwrap_or_else(|| "-".into())
+                    );
+                    match controller.devices() {
+                        Ok(devices) => {
+                            println!("devices: {}", devices.len());
+                            for d in devices {
+                                println!(
+                                    "  - {} ({}) status={} last_seen={} revoked={}",
+                                    d.label,
+                                    d.device_id,
+                                    d.connection_status,
+                                    d.last_seen_ms,
+                                    d.revoked
+                                );
+                            }
+                        }
+                        Err(err) => println!("devices: error {}", err.envelope.error.message),
+                    }
+                }
+                MobileAction::Pair => {
+                    let engine = SessionEngine::init(workspace, true)
+                        .await
+                        .map_err(anyhow::Error::msg)?;
+                    let controller =
+                        MobileController::load(engine, paths).map_err(anyhow::Error::msg)?;
+                    let bundle = controller
+                        .hub
+                        .create_pairing_bundle()
+                        .map_err(anyhow::Error::msg)?;
+                    println!("{}", bundle.uri);
+                    println!("expiresAtMs={}", bundle.expires_at_ms);
+                }
+            }
         }
         Some(Commands::Acp) => {
             let engine = SessionEngine::init(workspace, cli.dangerously_skip_permissions)

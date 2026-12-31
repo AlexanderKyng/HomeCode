@@ -26,6 +26,7 @@ clap.workspace = true
 homecode-core = { path = "../homecode-core" }
 homecode-gui = { path = "../homecode-gui", optional = true }
 homecode-llm = { path = "../homecode-llm" }
+homecode-mobile = { path = "../homecode-mobile" }
 homecode-server = { path = "../homecode-server" }
 homecode-session = { path = "../homecode-session" }
 homecode-storage = { path = "../homecode-storage" }

@@ -158,6 +158,9 @@ pub fn icon<'a, M: 'a>(name: &str, color: Color, size: f32) -> Element<'a, M> {
             r##"<rect x="7" y="7" width="10" height="10" rx="2" fill="#000" stroke="none"/>"##
         }
         "message" => r##"<rect x="4" y="5" width="16" height="14" rx="3"/><path d="M4 9h16"/>"##,
+        "smartphone" => {
+            r##"<rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M11 18.5h2"/>"##
+        }
         "question" => {
             r##"<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 4 2c-.8.6-1.5 1.1-1.5 2.5"/><circle cx="12" cy="17.5" r=".8" fill="#000" stroke="none"/>"##
         }

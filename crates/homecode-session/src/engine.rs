@@ -259,6 +259,10 @@ impl SessionEngine {
         Ok(session)
     }
 
+    pub fn invalidate_session_cache(&self, session_id: &str) {
+        self.session_cache.remove(session_id);
+    }
+
     pub fn get_or_load_messages(&self, session_id: &str) -> Result<Vec<Message>, String> {
         if let Some(cached) = self.session_cache.get(session_id) {
             return Ok(cached.clone());

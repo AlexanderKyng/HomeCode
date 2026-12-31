@@ -1,8 +1,11 @@
+use iced::widget::image::FilterMethod;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, pick_list, row, scrollable, text, toggler};
+use iced::widget::{
+    button, column, container, image, pick_list, row, scrollable, text, text_input, toggler,
+};
 use iced::{Alignment, Border, Color, Element, Font, Length, Padding};
 
-use crate::app::{AppMsg, GuiState, SettingsTab, heading_font};
+use crate::app::{AppMsg, GuiState, MobileField, SettingsTab, heading_font};
 use crate::icons;
 use crate::theme::{self, ColorScheme, Palette};
 use crate::views::vstart;
@@ -59,6 +62,7 @@ pub(crate) fn popup<'a>(state: &'a GuiState, tab: SettingsTab) -> Element<'a, Ap
 
     let nav = column![
         settings_tab(tab, SettingsTab::General, "General", "settings", p),
+        settings_tab(tab, SettingsTab::Mobile, "Mobile devices", "smartphone", p),
         settings_tab(
             tab,
             SettingsTab::Providers,
@@ -92,6 +96,7 @@ pub(crate) fn popup<'a>(state: &'a GuiState, tab: SettingsTab) -> Element<'a, Ap
 
     let content: Element<'a, AppMsg> = match tab {
         SettingsTab::General => general_tab(state, p),
+        SettingsTab::Mobile => mobile_tab(state, p),
         SettingsTab::Providers => providers_tab(state, p),
         SettingsTab::Appearance => appearance_tab(state, p),
     };
@@ -616,4 +621,413 @@ fn appearance_tab<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
     .spacing(0)
     .width(Length::Fill)
     .into()
+}
+
+fn mobile_field_row<'a>(
+    label: &'a str,
+    description: &'a str,
+    placeholder: &'a str,
+    value: &'a str,
+    field: MobileField,
+    password: bool,
+    p: Palette,
+) -> Element<'a, AppMsg> {
+    let input = text_input(placeholder, value)
+        .on_input(move |v| AppMsg::MobileInput(field, v))
+        .padding([7, 10])
+        .size(12.5)
+        .secure(password)
+        .style(theme::field_input(p));
+    with_top_line(
+        container(
+            row![
+                column![
+                    text(label).size(14.0).color(p.ink).font(Font {
+                        weight: iced::font::Weight::Semibold,
+                        ..Font::DEFAULT
+                    }),
+                    text(description).size(11.5).color(p.muted),
+                ]
+                .spacing(3)
+                .width(Length::FillPortion(3)),
+                container(input).width(Length::FillPortion(4)),
+            ]
+            .spacing(16)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        )
+        .padding(Padding {
+            top: 9.0,
+            right: 0.0,
+            bottom: 9.0,
+            left: 0.0,
+        })
+        .align_y(Alignment::Center)
+        .into(),
+        p,
+    )
+}
+
+fn mobile_diag_line<'a>(label: &'a str, value: String, p: Palette) -> Element<'a, AppMsg> {
+    row![
+        text(label)
+            .size(12.0)
+            .color(p.muted)
+            .width(Length::Fixed(132.0)),
+        text(value).size(12.0).color(p.ink),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn mobile_tab<'a>(state: &'a GuiState, p: Palette) -> Element<'a, AppMsg> {
+    let status = state
+        .mobile_status
+        .clone()
+        .unwrap_or(homecode_mobile::ConnectStatusDto {
+            enabled: false,
+            listening: false,
+            lan_url: None,
+            relay_url: None,
+            relay_connected: false,
+            cert_pin_sha256: None,
+            active_connections: 0,
+        });
+    let busy = state.mobile_busy;
+
+    let mut col = column![
+        group_heading(
+            "Mobile devices",
+            "Pair HomeCode Android directly over LAN or through an encrypted relay. Remote access never requires a router port forward or an Android VPN.".to_string(),
+            p,
+        ),
+        toggle_row(
+            "Enable mobile connectivity",
+            if status.listening {
+                "Secure HTTPS/WSS listener is running and ready for paired devices."
+            } else if status.enabled {
+                "Enabled in settings; start or restart Core to bind the listener."
+            } else {
+                "Off. No network listener or relay tunnel is active."
+            },
+            status.enabled,
+            AppMsg::MobileToggle(!status.enabled),
+            p,
+        ),
+    ]
+    .spacing(0)
+    .width(Length::Fill);
+
+    col = col.push(mobile_field_row(
+        "Bind address",
+        "Host:port for the TLS 1.3 mobile listener.",
+        "0.0.0.0:8443",
+        &state.mobile_bind_addr,
+        MobileField::BindAddr,
+        false,
+        p,
+    ));
+    col = col.push(mobile_field_row(
+        "Host display name",
+        "Shown on Android during pairing and in diagnostics.",
+        "HomeCode Desktop",
+        &state.mobile_server_name,
+        MobileField::ServerName,
+        false,
+        p,
+    ));
+    col = col.push(mobile_field_row(
+        "Relay control URL",
+        "Outbound wss:// control endpoint used by the host.",
+        "wss://relay.example:8444/tunnel",
+        &state.mobile_relay_control,
+        MobileField::RelayControl,
+        false,
+        p,
+    ));
+    col = col.push(mobile_field_row(
+        "Relay public URL",
+        "Advertised to Android as https://<nodeId>.<relay-domain>:8443",
+        "https://node.relay.example:8443",
+        &state.mobile_relay_public,
+        MobileField::RelayPublic,
+        false,
+        p,
+    ));
+    col = col.push(mobile_field_row(
+        "Relay node ID",
+        "Unique node label on the relay.",
+        "hc_linux_01",
+        &state.mobile_relay_node,
+        MobileField::RelayNode,
+        false,
+        p,
+    ));
+    col = col.push(mobile_field_row(
+        "Relay host secret",
+        "Shared secret authenticating this host to the relay.",
+        "at least 24 characters",
+        &state.mobile_relay_token,
+        MobileField::RelayToken,
+        true,
+        p,
+    ));
+
+    let buttons = container(
+        row![
+            button(text("Save & restart").size(12.5))
+                .padding([7, 12])
+                .on_press_maybe((!busy).then_some(AppMsg::MobileSaveConfig))
+                .style(theme::subtle_button(p)),
+            button(
+                text(if busy {
+                    "Working..."
+                } else {
+                    "Generate pairing QR"
+                })
+                .size(12.5)
+            )
+            .padding([7, 12])
+            .on_press_maybe((!busy && status.enabled).then_some(AppMsg::MobileGeneratePairing))
+            .style(theme::primary_button(p)),
+            horizontal_space(),
+            text(if status.listening {
+                "Listening"
+            } else {
+                "Stopped"
+            })
+            .size(12.0)
+            .color(if status.listening { p.green } else { p.muted }),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .width(Length::Fill),
+    )
+    .padding(Padding {
+        top: 14.0,
+        right: 0.0,
+        bottom: 12.0,
+        left: 0.0,
+    });
+
+    col = col.push(buttons);
+
+    if let Some(err) = &state.mobile_error {
+        col = col.push(
+            container(
+                row![
+                    text(err).size(12.5).color(p.red).width(Length::Fill),
+                    button(text("Dismiss").size(11.0))
+                        .padding([4, 8])
+                        .on_press(AppMsg::MobileErrorDismiss)
+                        .style(theme::subtle_button(p)),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding(10)
+            .width(Length::Fill)
+            .style(move |_| theme::surface(p.canvas, p.red, 9.0)),
+        );
+    }
+
+    // Pairing QR + manual URI fallback.
+    if let Some(pairing) = &state.mobile_pairing {
+        let remaining = (pairing.expires_at_ms - state.now_ms).max(0) / 1000;
+        let uri_input = text_input("", &pairing.uri)
+            .on_input(|_| AppMsg::Noop)
+            .padding([7, 10])
+            .size(11.0)
+            .style(theme::field_input(p));
+        let mut pairing_col = column![
+            text("Pair HomeCode Android").size(15.0).color(p.ink).font(Font {
+                weight: iced::font::Weight::Bold,
+                ..Font::DEFAULT
+            }),
+            text(format!(
+                "Scan this single-use code on Android, or paste the URI below. Expires in {remaining}s."
+            ))
+            .size(12.0)
+            .color(p.muted),
+        ]
+        .spacing(7)
+        .width(Length::Fill);
+        if let Some(handle) = &state.mobile_qr {
+            pairing_col = pairing_col.push(
+                container(
+                    image(handle.clone())
+                        .width(240)
+                        .height(240)
+                        .filter_method(FilterMethod::Nearest),
+                )
+                .padding(8)
+                .style(move |_| theme::surface(Color::WHITE, p.border, 10.0)),
+            );
+        }
+        pairing_col = pairing_col.push(text("Manual pairing URI").size(11.5).color(p.muted));
+        pairing_col = pairing_col.push(uri_input);
+        col = col.push(
+            container(pairing_col)
+                .padding(14)
+                .width(Length::Fill)
+                .style(move |_| theme::surface(p.canvas, p.border, 11.0)),
+        );
+    }
+
+    let cert_pin = status
+        .cert_pin_sha256
+        .as_deref()
+        .map(|p| p.chars().take(30).collect::<String>() + "…")
+        .unwrap_or_else(|| "—".to_string());
+    let diag = column![
+        text("Connectivity diagnostics")
+            .size(15.0)
+            .color(p.ink)
+            .font(Font {
+                weight: iced::font::Weight::Bold,
+                ..Font::DEFAULT
+            }),
+        mobile_diag_line("Enabled", status.enabled.to_string(), p),
+        mobile_diag_line(
+            "Listener",
+            if status.listening {
+                "listening"
+            } else {
+                "stopped"
+            }
+            .to_string(),
+            p
+        ),
+        mobile_diag_line(
+            "LAN URL",
+            status.lan_url.clone().unwrap_or_else(|| "—".to_string()),
+            p
+        ),
+        mobile_diag_line(
+            "Relay URL",
+            status.relay_url.clone().unwrap_or_else(|| "—".to_string()),
+            p
+        ),
+        mobile_diag_line(
+            "Relay tunnel",
+            if status.relay_connected {
+                "connected"
+            } else {
+                "disconnected"
+            }
+            .to_string(),
+            p
+        ),
+        mobile_diag_line(
+            "Active connections",
+            status.active_connections.to_string(),
+            p
+        ),
+        mobile_diag_line("Host certificate pin", cert_pin, p),
+    ]
+    .spacing(6)
+    .width(Length::Fill);
+    col = col.push(
+        container(diag)
+            .padding(14)
+            .width(Length::Fill)
+            .style(move |_| theme::surface(p.canvas, p.border, 11.0)),
+    );
+
+    let devices = state.mobile_devices.clone();
+    let device_rows: Vec<Element<'a, AppMsg>> = if devices.is_empty() {
+        vec![
+            text("No devices paired yet. Generate a pairing QR code to connect Android.")
+                .size(12.5)
+                .color(p.muted)
+                .into(),
+        ]
+    } else {
+        devices
+            .iter()
+            .map(|device| {
+                let seen = if device.last_seen_ms > 0 {
+                    let age = ((state.now_ms - device.last_seen_ms).max(0) / 1000) as u64;
+                    if age < 60 {
+                        format!("{age}s ago")
+                    } else if age < 3600 {
+                        format!("{}m ago", age / 60)
+                    } else {
+                        format!("{}h ago", age / 3600)
+                    }
+                } else {
+                    "never".to_string()
+                };
+                let conn = device
+                    .connection_type
+                    .clone()
+                    .unwrap_or_else(|| "unknown".to_string());
+                let action: Element<'a, AppMsg> = if device.revoked {
+                    text("Revoked").size(11.5).color(p.red).into()
+                } else {
+                    button(text("Revoke").size(11.5))
+                        .padding([5, 10])
+                        .on_press(AppMsg::MobileRevoke(device.device_id.clone()))
+                        .style(theme::subtle_button(p))
+                        .into()
+                };
+                with_top_line(
+                    container(
+                        row![
+                            column![
+                                text(device.label.clone())
+                                    .size(13.5)
+                                    .color(p.ink)
+                                    .font(Font {
+                                        weight: iced::font::Weight::Semibold,
+                                        ..Font::DEFAULT
+                                    }),
+                                text(format!(
+                                    "{} · status {} · {} · last seen {}",
+                                    device.device_id, device.connection_status, conn, seen
+                                ))
+                                .size(11.5)
+                                .color(p.muted),
+                                text(format!("Scopes: {}", device.scopes.join(", ")))
+                                    .size(11.0)
+                                    .color(p.muted),
+                            ]
+                            .spacing(2)
+                            .width(Length::Fill),
+                            action,
+                        ]
+                        .spacing(12)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([8, 0])
+                    .align_y(Alignment::Center)
+                    .into(),
+                    p,
+                )
+            })
+            .collect()
+    };
+    let mut devices_col = column![text("Paired devices").size(15.0).color(p.ink).font(Font {
+        weight: iced::font::Weight::Bold,
+        ..Font::DEFAULT
+    })]
+    .spacing(2)
+    .width(Length::Fill);
+    for row in device_rows {
+        devices_col = devices_col.push(row);
+    }
+    col = col.push(
+        container(devices_col)
+            .padding(Padding {
+                top: 14.0,
+                right: 14.0,
+                bottom: 10.0,
+                left: 14.0,
+            })
+            .width(Length::Fill)
+            .style(move |_| theme::surface(p.canvas, p.border, 11.0)),
+    );
+
+    col.into()
 }

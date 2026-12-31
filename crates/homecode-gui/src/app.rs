@@ -13,9 +13,14 @@ use homecode_core::ir::{
 use homecode_core::model_profile;
 use homecode_core::paths::AppPaths;
 use homecode_core::permission::Reply;
+use homecode_mobile::qr::QrCode;
+use homecode_mobile::{
+    ConnectStatusDto, MobileController, MobileSettings, PairedDeviceDto, PairingBundle, RelayConfig,
+};
 use homecode_session::SessionEngine;
 use iced::font::Family;
 use iced::keyboard;
+use iced::widget::image::Handle as ImageHandle;
 use iced::widget::{scrollable, text_editor};
 use iced::{Element, Font, Size, Subscription, Task, Theme, window};
 use serde_json::Value;
@@ -52,8 +57,19 @@ pub enum ConversationTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     General,
+    Mobile,
     Providers,
     Appearance,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum MobileField {
+    BindAddr,
+    ServerName,
+    RelayControl,
+    RelayPublic,
+    RelayNode,
+    RelayToken,
 }
 
 #[derive(Debug, Clone)]
@@ -316,6 +332,16 @@ pub enum AppMsg {
     ToggleMaximizeWindow,
     CloseWindow,
     DismissError,
+    MobileSynced(Result<(ConnectStatusDto, Vec<PairedDeviceDto>), String>),
+    MobileToggle(bool),
+    MobileInput(MobileField, String),
+    MobileSaveConfig,
+    MobileGeneratePairing,
+    MobilePairingReady(Result<PairingBundle, String>),
+    MobileRevoke(String),
+    MobileErrorDismiss,
+    WindowCloseRequested(window::Id),
+    WindowActivate,
     Noop,
 }
 
@@ -392,6 +418,22 @@ pub struct GuiState {
     pub(crate) window_maximized: bool,
 
     pub(crate) feed_scroll_id: iced::widget::Id,
+
+    pub(crate) mobile: Option<Arc<MobileController>>,
+    pub(crate) mobile_status: Option<ConnectStatusDto>,
+    pub(crate) mobile_devices: Vec<PairedDeviceDto>,
+    pub(crate) mobile_pairing: Option<PairingBundle>,
+    pub(crate) mobile_qr: Option<ImageHandle>,
+    pub(crate) mobile_error: Option<String>,
+    pub(crate) mobile_busy: bool,
+    pub(crate) mobile_last_poll: Instant,
+    pub(crate) mobile_bind_addr: String,
+    pub(crate) mobile_server_name: String,
+    pub(crate) mobile_relay_control: String,
+    pub(crate) mobile_relay_public: String,
+    pub(crate) mobile_relay_node: String,
+    pub(crate) mobile_relay_token: String,
+    pub(crate) last_activation_gen: u64,
 }
 
 #[derive(Clone)]
@@ -420,7 +462,53 @@ fn engine_bus_stream(source: &BusSubscriptionData) -> futures::stream::BoxStream
     .boxed()
 }
 
+static ACTIVATION_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn instance_socket_path(paths: &AppPaths) -> PathBuf {
+    paths.state.join("gui-instance.sock")
+}
+
+fn try_activate_existing(paths: &AppPaths) -> bool {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+    let path = instance_socket_path(paths);
+    if let Ok(mut stream) = UnixStream::connect(&path) {
+        return stream.write_all(b"show\n").is_ok();
+    }
+    false
+}
+
+fn start_instance_listener(paths: &AppPaths) {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+    let path = instance_socket_path(paths);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::remove_file(&path);
+    let Ok(listener) = UnixListener::bind(&path) else {
+        return;
+    };
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader};
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_ok() && line.trim() == "show" {
+                ACTIVATION_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    });
+}
+
 pub fn run_gui(options: LaunchOptions) -> iced::Result {
+    let instance_paths = AppPaths::resolve();
+    if try_activate_existing(&instance_paths) {
+        return Ok(());
+    }
+    start_instance_listener(&instance_paths);
     let icon =
         window::icon::from_file_data(include_bytes!("../../../assets/homecode-512.png"), None).ok();
     #[cfg(target_os = "linux")]
@@ -434,6 +522,7 @@ pub fn run_gui(options: LaunchOptions) -> iced::Result {
         icon,
         decorations: false,
         transparent: true,
+        exit_on_close_request: false,
         #[cfg(target_os = "linux")]
         platform_specific,
         ..Default::default()
@@ -469,6 +558,7 @@ impl GuiState {
         let dir = options.workspace_dir.clone();
         let skip = options.skip_permissions;
         let persisted = PersistedGuiState::load(&paths);
+        let mobile_settings = MobileSettings::load(&paths);
         let init_agent = options
             .initial_agent
             .clone()
@@ -533,6 +623,37 @@ impl GuiState {
             window_height: 964.0,
             window_maximized: false,
             feed_scroll_id: iced::widget::Id::unique(),
+            mobile: None,
+            mobile_status: None,
+            mobile_devices: Vec::new(),
+            mobile_pairing: None,
+            mobile_qr: None,
+            mobile_error: None,
+            mobile_busy: false,
+            mobile_last_poll: Instant::now(),
+            mobile_bind_addr: mobile_settings.bind_addr.clone(),
+            mobile_server_name: mobile_settings.server_name.clone(),
+            mobile_relay_control: mobile_settings
+                .relay
+                .as_ref()
+                .map(|r| r.control_url.clone())
+                .unwrap_or_default(),
+            mobile_relay_public: mobile_settings
+                .relay
+                .as_ref()
+                .map(|r| r.public_url.clone())
+                .unwrap_or_default(),
+            mobile_relay_node: mobile_settings
+                .relay
+                .as_ref()
+                .map(|r| r.node_id.clone())
+                .unwrap_or_default(),
+            mobile_relay_token: mobile_settings
+                .relay
+                .as_ref()
+                .map(|r| r.token.clone())
+                .unwrap_or_default(),
+            last_activation_gen: 0,
         };
 
         let init_task = Task::batch([
@@ -554,6 +675,43 @@ impl GuiState {
 
     pub fn engine(&self) -> Option<&Arc<SessionEngine>> {
         self.engine.as_ref()
+    }
+
+    pub(crate) fn mobile_settings_from_inputs(&self, enabled: bool) -> MobileSettings {
+        let relay_configured = !self.mobile_relay_control.trim().is_empty()
+            || !self.mobile_relay_public.trim().is_empty()
+            || !self.mobile_relay_node.trim().is_empty();
+        MobileSettings {
+            enabled,
+            bind_addr: if self.mobile_bind_addr.trim().is_empty() {
+                "0.0.0.0:8443".to_string()
+            } else {
+                self.mobile_bind_addr.trim().to_string()
+            },
+            server_name: if self.mobile_server_name.trim().is_empty() {
+                "HomeCode Desktop".to_string()
+            } else {
+                self.mobile_server_name.trim().to_string()
+            },
+            lan_url: None,
+            relay: relay_configured.then(|| RelayConfig {
+                control_url: self.mobile_relay_control.trim().to_string(),
+                public_url: self.mobile_relay_public.trim().to_string(),
+                node_id: self.mobile_relay_node.trim().to_string(),
+                token: self.mobile_relay_token.trim().to_string(),
+            }),
+        }
+    }
+
+    fn mobile_sync_task(controller: Arc<MobileController>) -> Task<AppMsg> {
+        Task::perform(
+            async move {
+                let status = controller.status();
+                let devices = controller.devices().map_err(|e| e.envelope.error.message)?;
+                Ok((status, devices))
+            },
+            AppMsg::MobileSynced,
+        )
     }
 
     pub fn init_error(&self) -> Option<&str> {
@@ -841,6 +999,7 @@ impl GuiState {
     pub fn subscription(&self) -> Subscription<AppMsg> {
         let tick = iced::time::every(Duration::from_secs(1)).map(|_| AppMsg::Tick);
         let resize = window::resize_events().map(|(id, size)| AppMsg::WindowResized(id, size));
+        let close_requests = window::close_requests().map(AppMsg::WindowCloseRequested);
         let shortcuts = keyboard::listen().filter_map(|event| match event {
             keyboard::Event::KeyPressed { key, modifiers, .. } => handle_shortcut(key, modifiers),
             _ => None,
@@ -851,9 +1010,9 @@ impl GuiState {
                 bus: engine.bus.clone(),
             };
             let bus_sub = Subscription::run_with(source, engine_bus_stream);
-            Subscription::batch([bus_sub, tick, resize, shortcuts])
+            Subscription::batch([bus_sub, tick, resize, close_requests, shortcuts])
         } else {
-            Subscription::batch([tick, resize, shortcuts])
+            Subscription::batch([tick, resize, close_requests, shortcuts])
         }
     }
 
@@ -862,6 +1021,23 @@ impl GuiState {
             AppMsg::Tick => {
                 self.now_ms = chrono::Utc::now().timestamp_millis();
                 self.now_instant = Instant::now();
+                let activation = ACTIVATION_GEN.load(std::sync::atomic::Ordering::SeqCst);
+                if activation != self.last_activation_gen {
+                    self.last_activation_gen = activation;
+                    return self.update(AppMsg::WindowActivate);
+                }
+                if let Some(pairing) = &self.mobile_pairing
+                    && self.now_ms > pairing.expires_at_ms
+                {
+                    self.mobile_pairing = None;
+                    self.mobile_qr = None;
+                }
+                if let Some(controller) = self.mobile.clone()
+                    && self.mobile_last_poll.elapsed() >= Duration::from_secs(5)
+                {
+                    self.mobile_last_poll = Instant::now();
+                    return Self::mobile_sync_task(controller);
+                }
                 if self.scheme == ColorScheme::Auto
                     && self.last_theme_poll.elapsed() >= Duration::from_secs(3)
                 {
@@ -938,9 +1114,33 @@ impl GuiState {
             }
             AppMsg::CloseWindow => {
                 if let Some(id) = self.window_id {
-                    return window::close::<AppMsg>(id);
+                    return self.update(AppMsg::WindowCloseRequested(id));
                 }
                 Task::none()
+            }
+            AppMsg::WindowCloseRequested(id) => {
+                let keep_alive = self.mobile_status.as_ref().is_some_and(|s| s.enabled)
+                    || !self.active_runs.is_empty()
+                    || !self.pending_permissions.is_empty()
+                    || !self.pending_questions.is_empty();
+                if keep_alive {
+                    window::set_mode(id, window::Mode::Hidden)
+                } else {
+                    window::close(id)
+                }
+            }
+            AppMsg::WindowActivate => {
+                if let Some(id) = self.window_id {
+                    Task::batch([
+                        window::set_mode(id, window::Mode::Windowed),
+                        window::request_user_attention(
+                            id,
+                            Some(window::UserAttention::Informational),
+                        ),
+                    ])
+                } else {
+                    Task::none()
+                }
             }
             AppMsg::EngineReady(Ok(EngineHandle(engine))) => {
                 self.engine = Some(engine.clone());
@@ -959,6 +1159,27 @@ impl GuiState {
                 }
                 self.refresh_models(&engine);
                 self.refresh_sessions(&engine);
+                let mobile_task = match MobileController::load(engine.clone(), self.paths.clone()) {
+                    Ok(controller) => {
+                        self.mobile = Some(controller.clone());
+                        let controller_start = controller.clone();
+                        Task::perform(
+                            async move {
+                                let _ = controller_start.start_if_enabled().await;
+                                let status = controller_start.status();
+                                let devices = controller_start
+                                    .devices()
+                                    .map_err(|e| e.envelope.error.message)?;
+                                Ok((status, devices))
+                            },
+                            AppMsg::MobileSynced,
+                        )
+                    }
+                    Err(err) => {
+                        self.mobile_error = Some(err);
+                        Task::none()
+                    }
+                };
 
                 let loaded_initial = if let Some(sid) = self.active_session_id.clone() {
                     self.load_session_into_view(&engine, &sid);
@@ -977,13 +1198,14 @@ impl GuiState {
                 if loaded_initial {
                     Task::batch([
                         discover_task,
+                        mobile_task,
                         iced::widget::operation::snap_to(
                             self.feed_scroll_id.clone(),
                             scrollable::RelativeOffset::END,
                         ),
                     ])
                 } else {
-                    discover_task
+                    Task::batch([discover_task, mobile_task])
                 }
             }
             AppMsg::EngineReady(Err(err)) => {
@@ -1599,6 +1821,134 @@ impl GuiState {
                 }
                 Task::none()
             }
+            AppMsg::MobileSynced(result) => {
+                match result {
+                    Ok((status, devices)) => {
+                        self.mobile_status = Some(status);
+                        self.mobile_devices = devices;
+                        self.mobile_error = None;
+                    }
+                    Err(err) => self.mobile_error = Some(err),
+                }
+                self.mobile_busy = false;
+                Task::none()
+            }
+            AppMsg::MobileToggle(enabled) => {
+                let Some(controller) = self.mobile.clone() else {
+                    self.mobile_error = Some("Mobile controller is not initialized".to_string());
+                    return Task::none();
+                };
+                let settings = self.mobile_settings_from_inputs(enabled);
+                self.mobile_busy = true;
+                self.mobile_pairing = None;
+                self.mobile_qr = None;
+                let c = controller.clone();
+                Task::perform(
+                    async move {
+                        let result = if enabled {
+                            c.enable(settings).await
+                        } else {
+                            c.disable().await
+                        };
+                        match result {
+                            Ok(_) => {
+                                let status = c.status();
+                                let devices = c.devices().map_err(|e| e.envelope.error.message)?;
+                                Ok((status, devices))
+                            }
+                            Err(err) => Err(err),
+                        }
+                    },
+                    AppMsg::MobileSynced,
+                )
+            }
+            AppMsg::MobileInput(field, value) => {
+                match field {
+                    MobileField::BindAddr => self.mobile_bind_addr = value,
+                    MobileField::ServerName => self.mobile_server_name = value,
+                    MobileField::RelayControl => self.mobile_relay_control = value,
+                    MobileField::RelayPublic => self.mobile_relay_public = value,
+                    MobileField::RelayNode => self.mobile_relay_node = value,
+                    MobileField::RelayToken => self.mobile_relay_token = value,
+                }
+                Task::none()
+            }
+            AppMsg::MobileSaveConfig => {
+                let Some(controller) = self.mobile.clone() else {
+                    self.mobile_error = Some("Mobile controller is not initialized".to_string());
+                    return Task::none();
+                };
+                let enabled = self
+                    .mobile_status
+                    .as_ref()
+                    .map(|s| s.enabled)
+                    .unwrap_or(false);
+                let settings = self.mobile_settings_from_inputs(enabled);
+                self.mobile_busy = true;
+                let c = controller.clone();
+                Task::perform(
+                    async move {
+                        c.save_and_restart(settings).await?;
+                        let status = c.status();
+                        let devices = c.devices().map_err(|e| e.envelope.error.message)?;
+                        Ok((status, devices))
+                    },
+                    AppMsg::MobileSynced,
+                )
+            }
+            AppMsg::MobileGeneratePairing => {
+                let Some(controller) = self.mobile.clone() else {
+                    return Task::none();
+                };
+                self.mobile_busy = true;
+                let c = controller.clone();
+                Task::perform(
+                    async move { c.pairing_bundle().await },
+                    AppMsg::MobilePairingReady,
+                )
+            }
+            AppMsg::MobilePairingReady(result) => {
+                self.mobile_busy = false;
+                match result {
+                    Ok(bundle) => match QrCode::encode_text(&bundle.uri) {
+                        Ok(qr) => {
+                            self.mobile_qr = Some(qr_rgba_handle(&qr));
+                            self.mobile_pairing = Some(bundle);
+                            self.mobile_error = None;
+                        }
+                        Err(err) => {
+                            self.mobile_pairing = Some(bundle);
+                            self.mobile_qr = None;
+                            self.mobile_error = Some(err);
+                        }
+                    },
+                    Err(err) => self.mobile_error = Some(err),
+                }
+                Task::none()
+            }
+            AppMsg::MobileRevoke(device_id) => {
+                let Some(controller) = self.mobile.clone() else {
+                    return Task::none();
+                };
+                match controller.revoke_device(&device_id) {
+                    Ok(true) => {
+                        self.mobile_error = None;
+                        Self::mobile_sync_task(controller)
+                    }
+                    Ok(false) => {
+                        self.mobile_error = Some("Device was already revoked".to_string());
+                        Self::mobile_sync_task(controller)
+                    }
+                    Err(err) => {
+                        self.mobile_error = Some(err.envelope.error.message);
+                        Task::none()
+                    }
+                }
+            }
+            AppMsg::MobileErrorDismiss => {
+                self.mobile_error = None;
+                Task::none()
+            }
             AppMsg::DismissError => {
                 self.error_banner = None;
                 Task::none()
@@ -2105,4 +2455,31 @@ pub(crate) fn heading_font(weight: iced::font::Weight) -> Font {
         weight,
         ..Font::DEFAULT
     }
+}
+
+fn qr_rgba_handle(qr: &QrCode) -> ImageHandle {
+    let border = 4usize;
+    let scale = 6usize;
+    let modules = qr.size() + border * 2;
+    let dim = modules * scale;
+    let mut pixels = vec![255u8; dim * dim * 4];
+    for y in 0..qr.size() {
+        for x in 0..qr.size() {
+            if !qr.dark(x, y) {
+                continue;
+            }
+            let px0 = (x + border) * scale;
+            let py0 = (y + border) * scale;
+            for py in py0..py0 + scale {
+                for px in px0..px0 + scale {
+                    let idx = (py * dim + px) * 4;
+                    pixels[idx] = 0;
+                    pixels[idx + 1] = 0;
+                    pixels[idx + 2] = 0;
+                    pixels[idx + 3] = 255;
+                }
+            }
+        }
+    }
+    ImageHandle::from_rgba(dim as u32, dim as u32, pixels)
 }
